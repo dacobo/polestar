@@ -1,8 +1,9 @@
 -- The games to play on a flight while the flight timer counts down:
 -- Freedoom Arcade (petllama's Doom port), Sky Jewels (RikyZ90's
--- match-three) and Tetris (beemerwt's falling blocks). One setting picks the
+-- match-three), Tetris (beemerwt's falling blocks) and chess puzzles.
+-- Brotherstar Chess loads independently of Polestar_Arcade. One setting picks the
 -- game the flight card offers (Integrations > Flight arcade, arcade.game:
--- "freedoom" | "skyjewels" | "tetris" | "none", which offers nothing).
+-- "freedoom" | "skyjewels" | "tetris" | "chess" | "none", which offers nothing).
 --
 -- Where they live: Polestar_Arcade, one folder in Polestar's download, loaded
 -- on demand the first time Play is pressed (nothing of it is in memory
@@ -11,8 +12,8 @@
 -- Close(saveAndPause) -> saved and IsOpen() as the folder loads. Freedoom
 -- Arcade may instead be the standalone FreedoomArcade addon, installed and
 -- enabled: the whole game. Then Polestar never loads its own folder (both
--- copies are one engine on the same globals), so only Freedoom Arcade is
--- offered. Freedoom Arcade is driven through FreedoomArcadeAPI (version 1:
+-- copies are one engine on the same globals), so Sky Jewels and Tetris are
+-- unavailable. Freedoom Arcade is driven through FreedoomArcadeAPI (version 1:
 -- Open(), Close(saveAndPause) -> saved, IsOpen()), each function checked
 -- with type() before it is called. A standalone copy without the API is
 -- opened with its slash command, only while its window is not shown (the
@@ -35,8 +36,8 @@
 -- closed so the keys are the character's again. The landing itself (a
 -- loading screen ends a flight too) and a fight on the way do the same with
 -- the game still open; a chat line says how to go on. /polestar arcade,
--- /polestar jewels, /polestar tetris and the guide window's menu open a game
--- any time.
+-- /polestar jewels, /polestar tetris, /polestar chess and the guide
+-- window's menu open a game any time.
 --
 -- Cost: with "none" nothing is made and nothing runs on a flight. With a
 -- game, a flight makes one hidden driver frame (the first flight only),
@@ -102,6 +103,16 @@ local GAMES = {
 		paused = L["Tetris is saved and paused."],
 		landed = L["Landed. Tetris is saved and paused: type %s to continue."],
 	},
+	{
+		id = "chess", command = "chess", addon = "BrotherstarChess",
+		name = L["Chess puzzles"], credit = L["Brotherstar Chess"], play = L["Play chess puzzles"],
+		missing = L["Install Brotherstar Chess to play chess puzzles."],
+		disabled = L["Enable Brotherstar Chess in the AddOns list at character select."],
+		afterFight = L["Wait until combat ends to open chess puzzles."],
+		fight = L["Your puzzle is saved. Type %s after combat to resume."],
+		paused = L["Your puzzle is saved."],
+		landed = L["You've landed. Your puzzle is saved. Type %s to resume."],
+	},
 }
 local BY_ID = {}
 for _, g in ipairs(GAMES) do BY_ID[g.id] = g end
@@ -133,12 +144,13 @@ function Arcade.Which()
 	return nil
 end
 
--- Can the game (by id) be played here? The others than Freedoom Arcade are
+-- Can the game (by id) be played here? Sky Jewels and Tetris are
 -- in Polestar_Arcade only, never loaded beside the standalone addon. With
 -- the gamepad interface, only a game with gamepad controls (g.pad).
 local function available(g)
 	if g.id == "freedoom" then return Arcade.Which() ~= nil end
 	if ns.GamepadUI() and not g.pad then return false end
+	if g.addon then return present(g.addon) end
 	return not present(STANDALONE) and present(BUNDLED)
 end
 
@@ -192,7 +204,7 @@ local function api()
 end
 Arcade.API = api
 
--- The other games' functions, handed over as Polestar_Arcade loads them.
+-- The games' functions, handed over when their addon loads.
 local registered = {}
 function Arcade.Register(id, fns)
 	if BY_ID[id] and id ~= "freedoom" and type(fns) == "table" then registered[id] = fns end
@@ -246,20 +258,24 @@ local dressWindow
 
 -- Our folder, loaded on demand (never in combat: a game's window takes the
 -- keyboard, which is protected there).
-local function loadBundled()
-	if loaded(BUNDLED) then return true end
+local function loadGameAddon(name)
+	if loaded(name) then return true end
 	local A = C_AddOns
 	local load = A and A.LoadAddOn or LoadAddOn
 	if not load then return false end
-	local ok = pcall(load, BUNDLED)
-	if not (ok and loaded(BUNDLED)) then return false end
-	call("freedoom", "OnWindow", function(f) dressWindow(f) end)
+	local ok = pcall(load, name)
+	if not (ok and loaded(name)) then return false end
+	if name == BUNDLED then call("freedoom", "OnWindow", function(f) dressWindow(f) end) end
 	return true
 end
 
 -- Opens the game (never closes it): true when it is open after. Arcade.Open
 -- (the flight's part, below) wraps it.
 local function openGame(g)
+	if g.addon and not ns.GamepadUI() and C_AddOns and C_AddOns.GetAddOnInfo and select(5, C_AddOns.GetAddOnInfo(g.addon)) == "DISABLED" then
+		ns.Print(g.disabled)
+		return false
+	end
 	if not available(g) then
 		-- With the gamepad interface the folder is there, the game needs the keyboard and mouse.
 		ns.Print(ns.GamepadUI() and not g.pad and (L["%s needs the keyboard and mouse. With the game's gamepad interface on, Tetris is the game that plays."]):format(g.name) or g.missing)
@@ -269,7 +285,7 @@ local function openGame(g)
 		ns.Print(g.afterFight)
 		return false
 	end
-	if (g.id ~= "freedoom" or Arcade.Which() == BUNDLED) and not loadBundled() then
+	if (g.id ~= "freedoom" or Arcade.Which() == BUNDLED) and not loadGameAddon(g.addon or BUNDLED) then
 		ns.Print(g.missing)
 		return false
 	end
@@ -387,6 +403,7 @@ local function build()
 	q.By:SetPoint("TOPLEFT", q.Title, "BOTTOMLEFT", 0, -3)
 	q.By:SetPoint("RIGHT", q, "RIGHT", -PAD, 0)
 	q.By:SetJustifyH("LEFT")
+	q.By:SetWordWrap(true)
 	q.Games = {}
 	for _, g in ipairs(GAMES) do
 		q.Games[g.id] = W.Button(q, g.name, function() Arcade.Play(g.id) end, { primary = true, height = BTN_H })

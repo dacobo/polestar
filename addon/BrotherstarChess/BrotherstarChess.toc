@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Brotherstar Chess
+## Notes: Solve chess puzzles while you fly.
+## Dependencies: Polestar
+## LoadOnDemand: 1
+## Category: Polestar
+## X-License: GPL-3.0-only
+## SavedVariablesPerCharacter: BrotherstarChessDB
+
+Puzzles.lua
+Chess.lua

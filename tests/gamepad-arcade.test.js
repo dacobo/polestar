@@ -64,14 +64,14 @@ test('with the gamepad interface the flight card offers Tetris alone, and a save
 		local shown = {}
 		for id, b in pairs(games) do shown[id] = b:IsShown() end
 		emit({ card = card(), shown = shown, choice = A.Choice().id, saved = Polestar.Get("arcade.game"),
-			available = { freedoom = A.Available("freedoom"), skyjewels = A.Available("skyjewels"), tetris = A.Available("tetris") } })`,
+			available = { freedoom = A.Available("freedoom"), skyjewels = A.Available("skyjewels"), tetris = A.Available("tetris"), chess = A.Available("chess") } })`,
 		{ saved: SKY_JEWELS },
 	);
 	assert.equal(out.card, 'ask');
-	assert.deepEqual(out.shown, { freedoom: false, skyjewels: false, tetris: true });
+	assert.deepEqual(out.shown, { freedoom: false, skyjewels: false, tetris: true, chess: false });
 	assert.equal(out.choice, 'tetris');
 	assert.equal(out.saved, 'skyjewels', 'the saved choice is left alone');
-	assert.deepEqual(out.available, { freedoom: false, skyjewels: false, tetris: true });
+	assert.deepEqual(out.available, { freedoom: false, skyjewels: false, tetris: true, chess: false });
 });
 
 test('Tetris from the card: the D-pad moves, A rotates, Start pauses, RB closes and the buttons go back to the game', () => {
