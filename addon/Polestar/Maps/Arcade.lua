@@ -265,17 +265,39 @@ local function loadGameAddon(name)
 	if not load then return false end
 	local ok = pcall(load, name)
 	if not (ok and loaded(name)) then return false end
-	if name == BUNDLED then call("freedoom", "OnWindow", function(f) dressWindow(f) end) end
+	return true
+end
+
+-- Independent games have their own folder and no shared engine or slash fallback.
+local function openIndependent(g)
+	if ns.GamepadUI() and not g.pad then
+		ns.Print((L["%s needs the keyboard and mouse. With the game's gamepad interface on, Tetris is the game that plays."]):format(g.name))
+		return false
+	end
+	if ns.Compat.InCombat() then
+		ns.Print(g.afterFight)
+		return false
+	end
+	if not available(g) or not loadGameAddon(g.addon) then
+		local disabled = C_AddOns and C_AddOns.GetAddOnInfo and select(5, C_AddOns.GetAddOnInfo(g.addon)) == "DISABLED"
+		ns.Print(disabled and g.disabled or g.missing)
+		return false
+	end
+	local ok, result = call(g.id, "Open")
+	return ok and result ~= false and isOpen(g.id)
+end
+
+local function loadBundled()
+	if loaded(BUNDLED) then return true end
+	if not loadGameAddon(BUNDLED) then return false end
+	call("freedoom", "OnWindow", function(f) dressWindow(f) end)
 	return true
 end
 
 -- Opens the game (never closes it): true when it is open after. Arcade.Open
 -- (the flight's part, below) wraps it.
 local function openGame(g)
-	if g.addon and not ns.GamepadUI() and C_AddOns and C_AddOns.GetAddOnInfo and select(5, C_AddOns.GetAddOnInfo(g.addon)) == "DISABLED" then
-		ns.Print(g.disabled)
-		return false
-	end
+	if g.addon then return openIndependent(g) end
 	if not available(g) then
 		-- With the gamepad interface the folder is there, the game needs the keyboard and mouse.
 		ns.Print(ns.GamepadUI() and not g.pad and (L["%s needs the keyboard and mouse. With the game's gamepad interface on, Tetris is the game that plays."]):format(g.name) or g.missing)
@@ -285,7 +307,7 @@ local function openGame(g)
 		ns.Print(g.afterFight)
 		return false
 	end
-	if (g.id ~= "freedoom" or Arcade.Which() == BUNDLED) and not loadGameAddon(g.addon or BUNDLED) then
+	if (g.id ~= "freedoom" or Arcade.Which() == BUNDLED) and not loadBundled() then
 		ns.Print(g.missing)
 		return false
 	end

@@ -53,6 +53,9 @@ def package(base, archive, checksum, output):
         else:
             files[name] = git("show", f"HEAD:{path}")
 
+    # Let the Helper detect a stock updater replacing either integration file.
+    for name in ("Polestar/Maps/Arcade.lua", "Polestar_Options/Maps/Options.lua"):
+        files[name] = f"-- Brotherstar {build}\n".encode() + files[name]
     toc = f"{CHESS}/{CHESS}.toc"
     files[toc] = f"## Version: {build}\n".encode() + files[toc]
     files[f"{CHESS}/LICENSE"] = git("show", "HEAD:LICENSE")
