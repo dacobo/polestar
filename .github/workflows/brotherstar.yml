@@ -1,0 +1,90 @@
+name: Brotherstar
+on:
+  schedule:
+    - cron: '27 5 * * *'
+  push:
+    branches: [brotherstar]
+  workflow_dispatch:
+
+concurrency:
+  group: brotherstar-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'dacobo/polestar' && github.ref == 'refs/heads/brotherstar'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UPSTREAM: Polestar-Guides/polestar
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Check the stable release and refresh the unmodified mirrors
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for branch in main next; do
+            remote=$(gh api "repos/$UPSTREAM/commits/$branch" --jq .sha)
+            if [[ $(git rev-parse "origin/$branch") != "$remote" ]]; then
+              gh api --method POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch="$branch"
+            fi
+          done
+          gh api "repos/$UPSTREAM/releases/latest" > "$RUNNER_TEMP/upstream.json"
+          tag=$(jq -r .tag_name "$RUNNER_TEMP/upstream.json")
+          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)+$ ]]
+          git fetch --no-tags "https://github.com/$UPSTREAM.git" refs/heads/main "refs/tags/$tag"
+          base=$(git rev-parse 'FETCH_HEAD^{commit}')
+          [[ "$base" == "$(gh api "repos/$UPSTREAM/commits/$tag" --jq .sha)" ]]
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-edit "$base"
+          build="${tag#v}-$(git rev-parse HEAD | cut -c1-10)"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and .prerelease == false)][0].tag_name')" == "brotherstar-$build" ]]; then
+            exit 0
+          fi
+          asset="Polestar-${tag#v}.zip"
+          sha=$(jq -er --arg name "$asset" '.assets[] | select(.name==$name) | .digest | ltrimstr("sha256:")' "$RUNNER_TEMP/upstream.json")
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]]
+          gh release download "$tag" -R "$UPSTREAM" -p "$asset" -D "$RUNNER_TEMP"
+          echo "zip=$RUNNER_TEMP/$asset" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        if: steps.source.outputs.zip
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build and test the exact download
+        if: steps.source.outputs.zip
+        env:
+          BASE: ${{ steps.source.outputs.base }}
+          ZIP: ${{ steps.source.outputs.zip }}
+          SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
+          python3 tools/brotherstar/package.py "$BASE" "$ZIP" "$SHA" dist/helper
+          tools/brotherstar/verify.sh dist/helper/Brotherstar-*.zip
+      - name: Publish only after all checks pass
+        if: steps.source.outputs.zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ steps.source.outputs.build }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          [[ "$(git ls-remote origin refs/heads/brotherstar | cut -f1)" == "$GITHUB_SHA" ]]
+          git push origin HEAD:refs/heads/brotherstar
+          gh release create "brotherstar-$BUILD" --target "$(git rev-parse HEAD)" --latest \
+            --title "Brotherstar $BUILD" --notes-file tools/brotherstar/notes.md dist/helper/*
