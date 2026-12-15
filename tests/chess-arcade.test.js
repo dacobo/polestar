@@ -81,33 +81,33 @@ test('the board rejects a wrong move, gives a two-stage hint and flips for Black
 			for _, b in ipairs(f.Cells) do if b.key == key then return b end end
 		end
 		emit({ f.Cells[1].key, f.Turn:GetText(), f.Goal:GetText() })
-		cell("g7"):Click()
-		emit({ cell("f7").Target:IsShown(), cell("b8").Target:IsShown() })
-		cell("f7"):Click()
-		emit({ f.Status:GetText(), cell("g7").Piece:IsShown(), cell("f7").Piece:IsShown() })
+		cell("e1"):Click()
+		emit({ cell("e7").Target:IsShown(), cell("b8").Target:IsShown() })
+		cell("e7"):Click()
+		emit({ f.Status:GetText(), cell("e1").Piece:IsShown(), cell("e7").Piece:IsShown() })
 		f.Hint:Click()
 		emit(f.Status:GetText())
 		f.Hint:Click()
 		emit(f.Status:GetText())
-		cell("d7"):Click()
+		cell("e8"):Click()
 		emit({ f.Turn:GetText(), f.Score:GetText(), f.Next:IsShown(), f.Hint:IsShown() })
 		f.Restart:Click()
-		cell("g7"):Click()
-		cell("d7"):Click()
+		cell("e1"):Click()
+		cell("e8"):Click()
 		emit(f.Score:GetText())
 		f.Next:Click()
 		emit({ f.Cells[1].key, f.Turn:GetText() })
 	`);
 	assert.deepEqual(results, [
 		['a8', 'White to move', 'Mate in one'], [true, false], ['Try another move.', true, false],
-		'Move the highlighted piece.', 'Move from g7 to d7.', ['Checkmate!', '1 of 1088 solved', true, false],
+		'Move the highlighted piece.', 'Move from e1 to e8.', ['Checkmate!', '1 of 1088 solved', true, false],
 		'1 of 1088 solved', ['h1', 'Black to move'],
 	]);
 });
 
 test('a forced reply and a capture survive combat and a window reopen', () => {
 	const results = run(`
-		BrotherstarChessDB = { index = 5 }
+		BrotherstarChessDB = { index = 5, ordered = true }
 		Polestar.RunCommand("chess")
 		local f = frame()
 		emit(f.Goal:GetText())
@@ -131,20 +131,37 @@ test('original saves keep their position and Lichess saves resume by puzzle ID',
 		BrotherstarChessDB = { index = 5, ply = 2, solved = { [1] = true, [64] = true } }
 		Polestar.RunCommand("chess")
 		local f = frame()
-		emit({ f.Number:GetText(), f.Goal:GetText(), f.Score:GetText() })
+		emit({ f.Rating:GetText(), f.Goal:GetText(), f.Score:GetText() })
 		f.Skip:Click()
-		emit({ f.Number:GetText(), type(BrotherstarChessDB.index) })
+		emit({ f.Number:GetText(), f.Rating:GetText() })
 		A.PutAway()
 		BrotherstarChessDB = { index = "006HV", ply = 2, solved = { ["000rZ"] = true, [1] = true } }
 		Polestar.RunCommand("chess")
 		f.Hint:Click()
 		f.Hint:Click()
-		emit({ f.Number:GetText(), f.Status:GetText(), f.Score:GetText() })
+		emit({ f.Rating:GetText(), f.Status:GetText(), f.Score:GetText() })
 	`);
 	assert.deepEqual(results, [
-		['Puzzle 69 of 1088', 'Mate in one', '2 of 1088 solved'],
-		['Puzzle 70 of 1088', 'string'],
-		['Puzzle 4 of 1088', 'Move from d1 to a1.', '2 of 1088 solved'],
+		['Unrated', 'Mate in one', '2 of 1088 solved'],
+		['Puzzle 1 of 1088', 'Lichess rating 400'],
+		['Lichess rating 1132', 'Move from d1 to a1.', '2 of 1088 solved'],
+	]);
+});
+
+test('the new order starts at the easiest unsolved puzzle and survives a reopen', () => {
+	const results = run(`
+		BrotherstarChessDB = { index = 1, ply = 1, solved = { [1] = true, ["07Wub"] = true, ["06hgM"] = true } }
+		Polestar.RunCommand("chess")
+		local f = frame()
+		emit({ f.Number:GetText(), f.Rating:GetText(), f.Score:GetText() })
+		f.Skip:Click()
+		A.PutAway()
+		Polestar.RunCommand("chess")
+		emit({ f.Number:GetText(), f.Rating:GetText() })
+	`);
+	assert.deepEqual(results, [
+		['Puzzle 2 of 1088', 'Lichess rating 403', '3 of 1088 solved'],
+		['Puzzle 4 of 1088', 'Lichess rating 421'],
 	]);
 });
 
@@ -152,11 +169,18 @@ test('all puzzles are playable through the board, then the pack wraps to the fir
 	const [result] = run(`
 		Polestar.RunCommand("chess")
 		local f = frame()
-		local seen = {}
+		local seen, rating, rated = {}, 0, 0
 		for n = 1, 1088 do
 			local id = BrotherstarChessDB.index
 			assert(not seen[id] and f.Number:GetText() == ("Puzzle %d of 1088"):format(n))
 			seen[id] = true
+			if type(id) == "string" then
+				local nextRating = tonumber(f.Rating:GetText():match("^Lichess rating (%d+)$"))
+				assert(nextRating >= rating)
+				rating, rated = nextRating, rated + 1
+			else
+				assert(f.Rating:GetText() == "Unrated")
+			end
 			for step = 1, 2 do
 				f.Hint:Click()
 				f.Hint:Click()
@@ -173,9 +197,9 @@ test('all puzzles are playable through the board, then the pack wraps to the fir
 			assert(BrotherstarChessDB.solved[id])
 			f.Next:Click()
 		end
-		emit({ f.Number:GetText(), f.Score:GetText() })
+		emit({ f.Number:GetText(), f.Score:GetText(), rated, rating })
 	`);
-	assert.deepEqual(result, ['Puzzle 1 of 1088', '1088 of 1088 solved']);
+	assert.deepEqual(result, ['Puzzle 1 of 1088', '1088 of 1088 solved', 1024, 2373]);
 });
 
 test('flight settings list installed games and switching puts the previous game away', () => {

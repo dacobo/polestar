@@ -1,4 +1,4 @@
 ---
 section: players
 ---
-- Play 1,024 new mate-in-one and mate-in-two puzzles from Lichess using the RhosGFX piece set.
+- Play 1,024 new Lichess puzzles with the default Lichess pieces, starting easy and working your way up.

@@ -13,16 +13,19 @@ local files = "abcdefgh"
 
 -- Keep the original numeric save keys. New puzzles use their permanent
 -- Lichess IDs so a change in play order never moves a save to another board.
-local puzzles, byID = {}, {}
-local function add(p)
-	p.number = #puzzles + 1
-	puzzles[p.number], byID[p.id] = p, p
+local puzzles, byID = game.playlist, {}
+for i, original in ipairs(game.puzzles) do original.id = i end
+for i, p in ipairs(puzzles) do
+	p.number = i
+	byID[p.id] = p
 end
-for i, original in ipairs(game.puzzles) do
-	original.id = i
-	add(original)
-	local first = math.floor((i - 1) * #game.lichess / #game.puzzles) + 1
-	for j = first, math.floor(i * #game.lichess / #game.puzzles) do add(game.lichess[j]) end
+
+local function nextPuzzle(after)
+	-- Once the whole pack is solved, allow playing through it again.
+	for offset = 0, #puzzles - 1 do
+		local id = puzzles[(after + offset) % #puzzles + 1].id
+		if solved == #puzzles or not state.solved[id] then return id end
+	end
 end
 
 local function square(i)
@@ -59,6 +62,7 @@ local function render()
 	local last = puzzle.line[state.ply]
 	local moves = puzzle.moves[state.ply / 2 + 1]
 	frame.Number:SetText(L["Puzzle %d of %d"]:format(puzzle.number, #puzzles))
+	frame.Rating:SetText(puzzle.rating and L["Lichess rating %d"]:format(puzzle.rating) or L["Unrated"])
 	frame.Score:SetText(L["%d of %d solved"]:format(solved, #puzzles))
 	frame.Turn:SetText(move and (white and L["White to move"] or L["Black to move"]) or L["Checkmate!"])
 	frame.Goal:SetText(move and (#puzzle.line - state.ply == 3 and L["Mate in two"] or L["Mate in one"]) or "")
@@ -149,7 +153,8 @@ local function restart()
 end
 
 local function advance()
-	state.index = puzzles[puzzle.number % #puzzles + 1].id
+	state.index = nextPuzzle(state.ordered and puzzle.number or 0)
+	state.ordered = true
 	restart()
 end
 
@@ -228,7 +233,8 @@ local function build()
 	f.Number = label(48, "note", "textDim")
 	f.Turn = label(79, "label", "title")
 	f.Goal = label(102, "body", "text")
-	f.Status = label(146, "body", "text")
+	f.Rating = label(125, "note", "textDim")
+	f.Status = label(160, "body", "text")
 	f.Score = label(376, "note", "textDim")
 	f.Hint = W.Button(f, L["Hint"], showHint, { width = 144, height = 32 })
 	f.Hint:SetPoint("TOPLEFT", f, "TOPLEFT", SIDE, -246)
@@ -247,11 +253,17 @@ function Chess.Open()
 	if not frame then frame = build() end
 	if type(BrotherstarChessDB) ~= "table" then BrotherstarChessDB = {} end
 	state = BrotherstarChessDB
-	if not byID[state.index] then state.index, state.ply = 1, 0 end
 	if type(state.solved) ~= "table" then state.solved = {} end
 	solved = 0
 	for id, done in pairs(state.solved) do
 		if done and byID[id] then solved = solved + 1 end
+	end
+	-- On upgrade, finish a partially solved mate in two before starting
+	-- the new order. Old puzzle numbers otherwise jump far into the pack.
+	local saved = byID[state.index]
+	local inProgress = saved and state.ply == 2 and #saved.line == 3
+	if not saved or (not state.ordered and not inProgress) then
+		state.index, state.ply, state.ordered = nextPuzzle(0), 0, true
 	end
 	restore()
 	render()
