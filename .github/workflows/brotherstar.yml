@@ -38,11 +38,13 @@ jobs:
               gh api --method POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch="$branch"
             fi
           done
-          gh api "repos/$UPSTREAM/releases/latest" > "$RUNNER_TEMP/upstream.json"
-          tag=$(jq -r .tag_name "$RUNNER_TEMP/upstream.json")
-          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)+$ ]]
-          git fetch --no-tags "https://github.com/$UPSTREAM.git" refs/heads/main "refs/tags/$tag"
+          # Client and data releases can also be marked latest in this repo.
+          git fetch --filter=blob:none --no-tags "https://github.com/$UPSTREAM.git" refs/heads/main
           base=$(git rev-parse 'FETCH_HEAD^{commit}')
+          tag=$(git show "$base:addon/Polestar/Polestar.toc" | sed -n 's/^## Version: /v/p')
+          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)+$ ]]
+          gh api "repos/$UPSTREAM/releases/tags/$tag" > "$RUNNER_TEMP/upstream.json"
+          jq -e '.draft == false and .prerelease == false' "$RUNNER_TEMP/upstream.json"
           [[ "$base" == "$(gh api "repos/$UPSTREAM/commits/$tag" --jq .sha)" ]]
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
