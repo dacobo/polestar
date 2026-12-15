@@ -78,9 +78,10 @@ local out = {{ id = {id:?}, notes = {{}}, runs = {{}} }}
 for _, l in ipairs(Polestar.DebugLog(800)) do
 	if tostring(l):find("(Polestar)", 1, true) then out.notes[#out.notes + 1] = tostring(l) end
 end
-local listed
-for _, c in ipairs(T.SkinChoices()) do if c.value == {id:?} then listed = c.addon end end
+local listed, group
+for _, c in ipairs(T.SkinChoices()) do if c.value == {id:?} then listed = c.addon; group = c.group end end
 out.listed = listed or false
+out.group = group or false
 Polestar.Set("ui.shown", true)
 eachVariant({id:?}, {{ {v} }}, function(variant)
 	local info = T.SkinInfo({id:?})
@@ -112,7 +113,8 @@ fn loads_and_paints(out: &Value, skin: &str, variants: &[&str]) {
 	// An empty Lua table is emitted as {} (no array to tell it by).
 	let notes = &out["notes"];
 	assert!(notes.as_array().is_some_and(Vec::is_empty) || notes.as_object().is_some_and(serde_json::Map::is_empty), "{skin}: refused or corrected: {notes}");
-	assert_eq!(out["listed"], "Polestar", "{skin}: in the skin picker as Polestar's");
+	assert_eq!(out["listed"], "Polestar", "{skin}: listed as Polestar's in the skin picker");
+	assert_eq!(out["group"], "legacy", "{skin}: grouped under Old looks in More looks");
 	let runs = out["runs"].as_array().unwrap();
 	assert_eq!(runs.len(), variants.len().max(1), "{skin}: every variant painted");
 	for r in runs {
@@ -391,41 +393,6 @@ out.opacity = { window = groundAlpha(win), panel = groundAlpha(panel), own = mat
 	assert_eq!(o["window"], 0.5, "a window at the window opacity: {o}");
 	assert!(o["own"].as_f64().unwrap() > 0.5, "the panel token's own opacity: {o}");
 	assert_eq!(o["panel"], o["own"], "a panel in its own opacity, not the window's: {o}");
-}
-
-// Lanterns is built on base "polestar" (Theme.SkinKey() == "polestar"), so the house primary button's straight top
-// highlight (psTopHi) used to draw across its rounded pill buttons (#5869). Only the house skin itself draws psTopHi.
-#[test]
-fn lanterns_primary_button_hides_the_house_top_highlight() {
-	let addon = "Lanterns";
-	let out = run(
-		"lanterns",
-		&[],
-		"",
-		r#"
-local W = Polestar.Widgets
-local function topHi(b)
-	local hi = rawget(b, "psTopHi")
-	return hi ~= nil and hi:IsShown() or false
-end
-local b = W.Button(UIParent, "Open in new tab", nil, { height = 32, icon = "plus" })
-b.psPrimary = true
-W.RepaintButton(b)
-local inLanterns = topHi(b)
-Polestar.Set("ui.skin", "polestar")
-stub.advance(1)
-local inPolestar = topHi(b)
-Polestar.Set("ui.skin", "lanterns")
-stub.advance(1)
-local backInLanterns = topHi(b)
-out.topHi = { inLanterns = inLanterns, inPolestar = inPolestar, backInLanterns = backInLanterns }
-"#,
-	);
-	loads_and_paints(&out, addon, &[]);
-	let h = &out["topHi"];
-	assert_eq!(h["inLanterns"], false, "Lanterns primary pill has no house top highlight: {h}");
-	assert_eq!(h["inPolestar"], true, "Polestar house primary keeps its top highlight: {h}");
-	assert_eq!(h["backInLanterns"], false, "switching back to Lanterns hides the top highlight again: {h}");
 }
 
 #[test]

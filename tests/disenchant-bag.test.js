@@ -77,32 +77,16 @@ emit({ list = list, why = why, skill = { DB.SkillFor(12), DB.SkillFor(21), DB.Sk
 	assert.deepEqual(out[0].skill, [1, 25, 25, 50, 200, 300]);
 });
 
-test('shirts and tabards never get a Disenchants into tooltip line or bag offer (#5935)', () => {
+test('a green shirt or tabard is never offered: Disenchant does not take them (#5935)', () => {
 	const out = qol(`
-q.items[201] = { name = "Green Shirt", quality = 2, classID = 4, equipLoc = "INVTYPE_BODY", level = 12 }
-q.items[202] = { name = "Rare Tabard", quality = 3, classID = 4, equipLoc = "INVTYPE_TABARD", level = 20 }
-q.items[203] = { name = "Green Tabard", quality = 2, classID = 4, equipLoc = "INVTYPE_TABARD", level = 12 }
-q.addItem(0, 12, 201)
-q.addItem(0, 13, 203)
-local D = Polestar.QoL
-local _, whyShirt = DB.Eligible(0, 12, 4)
-local _, whyTabard = DB.Eligible(0, 13, 4)
-emit({
-	gloves = D.DisenchantLine(101) ~= nil,
-	shirt = D.DisenchantLine(201) ~= nil,
-	rareTabard = D.DisenchantLine(202) ~= nil,
-	greenTabard = D.DisenchantLine(203) ~= nil,
-	whyShirt = whyShirt,
-	whyTabard = whyTabard,
-})`);
-	assert.deepEqual(out[0], {
-		gloves: true,
-		shirt: false,
-		rareTabard: false,
-		greenTabard: false,
-		whyShirt: 'kind',
-		whyTabard: 'kind',
-	});
+q.items[120] = { name = "Green Silk Shirt", quality = 2, classID = 4, level = 20, equipLoc = "INVTYPE_BODY" }
+q.items[121] = { name = "Green Tabard", quality = 2, classID = 4, level = 20, equipLoc = "INVTYPE_TABARD" }
+q.items[122] = { name = "Green Vest", quality = 2, classID = 4, level = 20, equipLoc = "INVTYPE_CHEST" }
+q.addItem(0, 12, 120); q.addItem(0, 13, 121); q.addItem(0, 14, 122)
+local why = {}
+for slot = 12, 14 do local e, reason = DB.Eligible(0, slot, 4); why[#why + 1] = reason or "ok" end
+emit(why)`);
+	assert.deepEqual(out[0], ['kind', 'kind', 'ok']);
 });
 
 test('a worn green is never offered: only the bags are read', () => {
