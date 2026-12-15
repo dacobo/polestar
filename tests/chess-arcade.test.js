@@ -2,7 +2,30 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { decodeTGA } = require('../tools/lib/tga');
 const { runAddon } = require('./helpers/lua');
+
+test('the shipped texture has twelve distinct pieces in the two board rows', () => {
+	const root = process.env.POLESTAR_ADDON_DIR || path.join(__dirname, '../addon');
+	const { width, height, rgba } = decodeTGA(fs.readFileSync(path.join(root, 'BrotherstarChess/Pieces.tga')));
+	assert.deepEqual([width, height], [512, 128]);
+	const pieces = new Set();
+	for (const row of [0, 1]) {
+		for (let col = 0; col < 6; col++) {
+			const pixels = [];
+			for (let y = 0; y < 64; y++) {
+				const start = ((row * 64 + y) * width + col * 64) * 4;
+				pixels.push(rgba.subarray(start, start + 256));
+			}
+			const piece = Buffer.concat(pixels);
+			assert(piece.some((byte, i) => i % 4 === 3 && byte === 255));
+			pieces.add(piece.toString('base64'));
+		}
+	}
+	assert.equal(pieces.size, 12);
+});
 
 function run(script) {
 	return runAddon({
@@ -44,7 +67,7 @@ test('chess plays on a flight without loading Arcade and resumes after landing',
 		Polestar.RunCommand("chess")
 		emit({ A.Active(), frame().Number:GetText() })
 	`);
-	assert.deepEqual(results, [true, false, ['chess', 'chess', false], false, ['chess', 'Puzzle 2 of 64']]);
+	assert.deepEqual(results, [true, false, ['chess', 'chess', false], false, ['chess', 'Puzzle 2 of 1088']]);
 });
 
 test('the board rejects a wrong move, gives a two-stage hint and flips for Black', () => {
@@ -74,8 +97,8 @@ test('the board rejects a wrong move, gives a two-stage hint and flips for Black
 	`);
 	assert.deepEqual(results, [
 		['a8', 'White to move', 'Mate in one'], [true, false], ['Try another move.', true, false],
-		'Move the highlighted piece.', 'Move from g7 to d7.', ['Checkmate!', '1 of 64 solved', true, false],
-		'1 of 64 solved', ['h1', 'Black to move'],
+		'Move the highlighted piece.', 'Move from g7 to d7.', ['Checkmate!', '1 of 1088 solved', true, false],
+		'1 of 1088 solved', ['h1', 'Black to move'],
 	]);
 });
 
@@ -97,15 +120,40 @@ test('a forced reply and a capture survive combat and a window reopen', () => {
 		f.Cells[4]:Click()
 		emit({ f.Turn:GetText(), f.Score:GetText() })
 	`);
-	assert.deepEqual(results, ['Mate in two', [2, 'Mate in one', true, false], [false, false], ['Checkmate!', '1 of 64 solved']]);
+	assert.deepEqual(results, ['Mate in two', [2, 'Mate in one', true, false], [false, false], ['Checkmate!', '1 of 1088 solved']]);
+});
+
+test('original saves keep their position and Lichess saves resume by puzzle ID', () => {
+	const results = run(`
+		BrotherstarChessDB = { index = 5, ply = 2, solved = { [1] = true, [64] = true } }
+		Polestar.RunCommand("chess")
+		local f = frame()
+		emit({ f.Number:GetText(), f.Goal:GetText(), f.Score:GetText() })
+		f.Skip:Click()
+		emit({ f.Number:GetText(), type(BrotherstarChessDB.index) })
+		A.PutAway()
+		BrotherstarChessDB = { index = "006HV", ply = 2, solved = { ["000rZ"] = true, [1] = true } }
+		Polestar.RunCommand("chess")
+		f.Hint:Click()
+		f.Hint:Click()
+		emit({ f.Number:GetText(), f.Status:GetText(), f.Score:GetText() })
+	`);
+	assert.deepEqual(results, [
+		['Puzzle 69 of 1088', 'Mate in one', '2 of 1088 solved'],
+		['Puzzle 70 of 1088', 'string'],
+		['Puzzle 4 of 1088', 'Move from d1 to a1.', '2 of 1088 solved'],
+	]);
 });
 
 test('all puzzles are playable through the board, then the pack wraps to the first', () => {
 	const [result] = run(`
 		Polestar.RunCommand("chess")
 		local f = frame()
-		for n = 1, 64 do
-			assert(BrotherstarChessDB.index == n)
+		local seen = {}
+		for n = 1, 1088 do
+			local id = BrotherstarChessDB.index
+			assert(not seen[id] and f.Number:GetText() == ("Puzzle %d of 1088"):format(n))
+			seen[id] = true
 			for step = 1, 2 do
 				f.Hint:Click()
 				f.Hint:Click()
@@ -119,12 +167,12 @@ test('all puzzles are playable through the board, then the pack wraps to the fir
 				end
 				if f.Next:IsShown() then break end
 			end
-			assert(BrotherstarChessDB.solved[n])
+			assert(BrotherstarChessDB.solved[id])
 			f.Next:Click()
 		end
 		emit({ f.Number:GetText(), f.Score:GetText() })
 	`);
-	assert.deepEqual(result, ['Puzzle 1 of 64', '64 of 64 solved']);
+	assert.deepEqual(result, ['Puzzle 1 of 1088', '1088 of 1088 solved']);
 });
 
 test('flight settings list installed games and switching puts the previous game away', () => {
@@ -182,5 +230,5 @@ test('loading a saved game reconstructs the position and a fight during a flight
 		end
 		emit({ A.IsOpen(), count })
 	`);
-	assert.deepEqual(results, [['Mate in one', '1 of 64 solved', false, true], [false, 1]]);
+	assert.deepEqual(results, [['Mate in one', '1 of 1088 solved', false, true], [false, 1]]);
 });

@@ -8,4 +8,5 @@
 ## SavedVariablesPerCharacter: BrotherstarChessDB
 
 Puzzles.lua
+Lichess.lua
 Chess.lua

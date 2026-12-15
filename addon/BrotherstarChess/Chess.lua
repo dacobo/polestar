@@ -1,14 +1,29 @@
 -- The flight card and /polestar chess share the same window. Only the puzzle
--- number, progress through its forced line and solved set need to survive logout.
+-- ID, progress through its forced line and solved set need to survive logout.
 local addon, game = ...
-local ns, puzzles = Polestar, game.puzzles
+local ns = Polestar
 local W, L = ns.Widgets, ns.L
 local Chess = {}
-local frame, state, puzzle, board, white
+local frame, state, puzzle, board, white, solved
 local selected, hint, feedback
 local CELL, LEFT, TOP, SIDE = 44, 30, 44, 402
+-- RhosGFX chess pieces from Lichess (CC0), packed by tools/media/chess.js.
 local atlas = "Interface\\AddOns\\" .. addon .. "\\Pieces"
 local files = "abcdefgh"
+
+-- Keep the original numeric save keys. New puzzles use their permanent
+-- Lichess IDs so a change in play order never moves a save to another board.
+local puzzles, byID = {}, {}
+local function add(p)
+	p.number = #puzzles + 1
+	puzzles[p.number], byID[p.id] = p, p
+end
+for i, original in ipairs(game.puzzles) do
+	original.id = i
+	add(original)
+	local first = math.floor((i - 1) * #game.lichess / #game.puzzles) + 1
+	for j = first, math.floor(i * #game.lichess / #game.puzzles) do add(game.lichess[j]) end
+end
 
 local function square(i)
 	local file = (i - 1) % 8 + 1
@@ -21,7 +36,7 @@ local function apply(move)
 end
 
 local function restore()
-	puzzle = puzzles[state.index]
+	puzzle = byID[state.index]
 	board = {}
 	local i = 1
 	for token in puzzle.fen:match("^%S+"):gmatch("[^/]") do
@@ -43,11 +58,7 @@ local function render()
 	local move = puzzle.line[state.ply + 1]
 	local last = puzzle.line[state.ply]
 	local moves = puzzle.moves[state.ply / 2 + 1]
-	local solved = 0
-	for i = 1, #puzzles do
-		if state.solved[i] then solved = solved + 1 end
-	end
-	frame.Number:SetText(L["Puzzle %d of %d"]:format(state.index, #puzzles))
+	frame.Number:SetText(L["Puzzle %d of %d"]:format(puzzle.number, #puzzles))
 	frame.Score:SetText(L["%d of %d solved"]:format(solved, #puzzles))
 	frame.Turn:SetText(move and (white and L["White to move"] or L["Black to move"]) or L["Checkmate!"])
 	frame.Goal:SetText(move and (#puzzle.line - state.ply == 3 and L["Mate in two"] or L["Mate in one"]) or "")
@@ -110,8 +121,9 @@ local function click(cell)
 			if puzzle.line[state.ply + 1] then
 				apply(puzzle.line[state.ply + 1])
 				state.ply = state.ply + 1
-			else
+			elseif not state.solved[state.index] then
 				state.solved[state.index] = true
+				solved = solved + 1
 			end
 			selected = nil
 		else
@@ -137,7 +149,7 @@ local function restart()
 end
 
 local function advance()
-	state.index = state.index % #puzzles + 1
+	state.index = puzzles[puzzle.number % #puzzles + 1].id
 	restart()
 end
 
@@ -235,8 +247,12 @@ function Chess.Open()
 	if not frame then frame = build() end
 	if type(BrotherstarChessDB) ~= "table" then BrotherstarChessDB = {} end
 	state = BrotherstarChessDB
-	if not puzzles[state.index] then state.index, state.ply = 1, 0 end
+	if not byID[state.index] then state.index, state.ply = 1, 0 end
 	if type(state.solved) ~= "table" then state.solved = {} end
+	solved = 0
+	for id, done in pairs(state.solved) do
+		if done and byID[id] then solved = solved + 1 end
+	end
 	restore()
 	render()
 	frame:Show()
