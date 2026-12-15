@@ -21,6 +21,9 @@ test('the shipped texture has twelve distinct pieces in the two board rows', () 
 			}
 			const piece = Buffer.concat(pixels);
 			assert(piece.some((byte, i) => i % 4 === 3 && byte === 255));
+			for (let i = 0; i < piece.length; i += 4) {
+				assert(piece[i] === piece[i + 1] && piece[i] === piece[i + 2], 'black and white pieces');
+			}
 			pieces.add(piece.toString('base64'));
 		}
 	}

@@ -7,7 +7,7 @@ local Chess = {}
 local frame, state, puzzle, board, white, solved
 local selected, hint, feedback
 local CELL, LEFT, TOP, SIDE = 44, 30, 44, 402
--- RhosGFX chess pieces from Lichess (CC0), packed by tools/media/chess.js.
+-- Cburnett diagram symbols, packed by tools/media/chess.js.
 local atlas = "Interface\\AddOns\\" .. addon .. "\\Pieces"
 local files = "abcdefgh"
 

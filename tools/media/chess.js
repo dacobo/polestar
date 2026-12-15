@@ -1,26 +1,33 @@
 'use strict';
-// Run with sharp 0.34.5 available. The Helper ships only the compiled atlas.
-// RhosGFX, CC0 https://github.com/lichess-org/lila/blob/4f6400fdb0fb67ab2373ac84a9d6b7760afce815/COPYING.md
+// Run with sharp 0.34.5 and chess==2.0.0 (the puzzle importer's Python library).
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const sharp = require('sharp');
-const { Canvas } = require('../lib/tga');
-const base = 'https://raw.githubusercontent.com/lichess-org/lila/4f6400fdb0fb67ab2373ac84a9d6b7760afce815/public/piece/rhosgfx';
+const { encodeTGA } = require('../lib/tga');
+const addon = path.resolve(__dirname, '../../addon/BrotherstarChess');
 
 async function build() {
-	const atlas = new Canvas(512, 128);
-	for (const [row, side] of ['w', 'b'].entries()) {
-		for (const [col, piece] of [...'PNBRQK'].entries()) {
-			const response = await fetch(`${base}/${side}${piece}.svg`);
-			if (!response.ok) throw new Error(`${response.url} returned ${response.status}`);
-			const pixels = await sharp(Buffer.from(await response.arrayBuffer()), { density: 288 })
-				.resize(64, 64).ensureAlpha().raw().toBuffer();
-			for (let y = 0; y < 64; y++) {
-				const start = ((row * 64 + y) * atlas.width + col * 64) * 4;
-				for (let i = 0; i < 256; i++) atlas.px[start + i] = pixels[y * 256 + i] / 255;
-			}
-		}
+	// Keep the editable diagrams next to the packed texture, with the same
+	// eight-column layout and empty trailing columns as the board's UVs.
+	const svg = execFileSync('python3', ['-c', `
+import chess.svg
+print('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 90">')
+print('<!-- Chess symbols copyright Colin M.L. Burnett, GPL-2.0-or-later. See LICENSE. -->')
+print('<!-- Arranged for Brotherstar with python-chess 2.0.0, https://python-chess.readthedocs.io/en/latest/svg.html -->')
+for i, symbol in enumerate("PNBRQKpnbrqk"):
+    print(f'<g transform="translate({i % 6 * 45} {i // 6 * 45})">')
+    print(chess.svg.piece(chess.Piece.from_symbol(symbol), size=45))
+    print('</g>')
+print('</svg>')
+`]);
+	const width = 512, height = 128;
+	const rgba = await sharp(svg, { density: 512 }).resize(width, height).ensureAlpha().raw().toBuffer();
+	for (let i = 0; i < rgba.length; i += 4) {
+		[rgba[i], rgba[i + 2]] = [rgba[i + 2], rgba[i]];
 	}
-	atlas.write(path.resolve(__dirname, '../../addon/BrotherstarChess/Pieces.tga'));
+	fs.writeFileSync(path.join(addon, 'Pieces.svg'), svg);
+	fs.writeFileSync(path.join(addon, 'Pieces.tga'), encodeTGA(width, height, rgba));
 }
 
 build().catch(error => { console.error(error); process.exitCode = 1; });
