@@ -310,28 +310,99 @@ function Q.AddObjectLines(tt, objectID, name)
 end
 
 -- The client's own quest rows. On a mob or object of a quest in the log the
--- client names the quest itself: a title row, then its objectives. With
--- Polestar's lines under them every objective reads twice. With
--- qol.questTooltipsReplace the client's rows for a quest Polestar's lines name
--- there are left out (Hooks.QuestRows), by the title row's quest id (Forever's
--- title rows carry it). The rows of a quest Polestar does not name stay, and
--- in a group all of them: they carry the party's progress.
+-- client names the quest itself: a title row, then (in a group) a QuestPlayer
+-- row per member and its objectives. With Polestar's lines under them your own
+-- objectives read twice. With qol.questTooltipsReplace the client's rows for a
+-- quest Polestar's lines name there are left out (Hooks.QuestRows), by the
+-- title row's quest id (Forever's title rows carry it). When another party
+-- member also appears under that quest, the title and the other members' rows
+-- stay while only the local player's rows are left out; when only the local
+-- player appears, the whole block is left out. Quests Polestar does not name
+-- stay untouched.
 --
 -- Polestar's own line follows in the post-call for the same unit or object,
 -- found the same way (Hooks gives both the unit UnitLines gets), from the
 -- same index, so a row is never left out without its line.
-local hidingRows = false -- the rows under the title last seen are left out too
-local rowsOf -- the tooltip data that title belongs to
+local rowState = { data = nil, matched = false, hideAll = false, hideSelf = false }
+
+-- Whether a Blizzard QuestPlayer row names the local player: by GUID first
+-- (Forever's QuestPlayer rows carry `guid`), then by display name when `guid`
+-- is absent. Secret or unreadable rows return false.
+local function isSelfPlayer(row)
+	local C = ns.Compat
+	local guid = row.guid
+	if C.IsSecret(guid) then return false end
+	if type(guid) == "string" and guid ~= "" then
+		local mine = UnitGUID and UnitGUID("player")
+		return not C.IsSecret(mine) and type(mine) == "string" and guid == mine
+	end
+	if guid ~= nil then return false end
+	local text = row.leftText
+	if C.IsSecret(text) or type(text) ~= "string" or text == "" then return false end
+	text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	if C.SenderIsMe and C.SenderIsMe(text) then return true end
+	local mine = UnitName and UnitName("player")
+	return not C.IsSecret(mine) and type(mine) == "string" and text == mine
+end
+
+-- Whether Blizzard's quest block starting at `titleRow` in `data.lines` lists
+-- any player other than the local player (or has unreadable/secret rows that
+-- might). Falls back to IsInGroup() if `data.lines` is unavailable.
+local function blockHasOtherPlayer(data, titleRow)
+	local C = ns.Compat
+	local grouped = (IsInGroup and IsInGroup()) and true or false
+	local ok, other = pcall(function()
+		local lines = type(data) == "table" and not C.IsSecret(data) and data.lines
+		if type(lines) ~= "table" or C.IsSecret(lines) then return grouped end
+		local types = Enum and Enum.TooltipDataLineType
+		local tPlayer = types and types.QuestPlayer
+		local tObj = types and types.QuestObjective
+		local start
+		for i = 1, #lines do
+			local line = lines[i]
+			if not C.IsSecret(line) and line == titleRow then
+				start = i
+				break
+			end
+		end
+		if not start then return grouped end
+		for i = start + 1, #lines do
+			local line = lines[i]
+			if type(line) ~= "table" or C.IsSecret(line) then return true end
+			local lt = line.type
+			if C.IsSecret(lt) then return true end
+			if (tPlayer ~= nil and lt == tPlayer) or lt == "QuestPlayer" then
+				if not isSelfPlayer(line) then return true end
+			elseif not ((tObj ~= nil and lt == tObj) or lt == "QuestObjective") then
+				break
+			end
+		end
+		return false
+	end)
+	return not ok or other
+end
+
+local function resetRowState(data)
+	rowState.data, rowState.matched, rowState.hideAll, rowState.hideSelf = data, false, false, false
+end
 
 local function hideQuestRow(_, kind, id, name, row, rowType, data)
 	-- Another tooltip: its rows start afresh, whatever the last one's title did.
-	if data ~= rowsOf then rowsOf, hidingRows = data, false end
-	if not (tooltipsOn() and ns.Get("qol.questTooltipsReplace")) or (IsInGroup and IsInGroup()) then
-		hidingRows = false
+	if data ~= rowState.data then resetRowState(data) end
+	if not (tooltipsOn() and ns.Get("qol.questTooltipsReplace")) then
+		rowState.matched, rowState.hideAll, rowState.hideSelf = false, false, false
 		return false
 	end
-	if rowType ~= "QuestTitle" then return hidingRows end
-	hidingRows = false
+	if rowType ~= "QuestTitle" then
+		if not rowState.matched then return false end
+		if rowState.hideAll then return true end
+		if rowType == "QuestPlayer" then
+			rowState.hideSelf = isSelfPlayer(row)
+			return rowState.hideSelf
+		end
+		return rowState.hideSelf
+	end
+	rowState.matched, rowState.hideAll, rowState.hideSelf = false, false, false
 	local list
 	if kind == "unit" then
 		list = Q.ObjectivesForNpc(id)
@@ -344,11 +415,14 @@ local function hideQuestRow(_, kind, id, name, row, rowType, data)
 	if ns.Compat.IsSecret(quest) or type(quest) ~= "number" then return false end
 	for i = 1, #list do
 		if list[i].q == quest then
-			hidingRows = true
+			rowState.matched = true
 			break
 		end
 	end
-	return hidingRows
+	if not rowState.matched then return false end
+	if blockHasOtherPlayer(data, row) then return false end
+	rowState.hideAll = true
+	return true
 end
 
 local OWNER = "quests"

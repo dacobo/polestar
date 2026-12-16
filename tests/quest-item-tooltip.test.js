@@ -144,3 +144,174 @@ test('a mob the quest has you use an item on reads as a use, not a kill (#6232)'
 		'  Kill Kobold Vermin 3/8',
 	]);
 });
+
+// With qol.questTooltipsReplace on, Blizzard's native rows for quests Polestar
+// already lists are hidden solo and in a group when only the local player
+// appears; when party members also appear on that quest, their rows stay while
+// only the local player's duplicate rows are hidden.
+test('questTooltipsReplace hides own native rows in a group while keeping party members', () => {
+	const out = runAddon({
+		before: `
+			C_QuestLog = {}
+			Enum = {
+				TooltipDataType = { Item = 0, Spell = 1, Unit = 2, Corpse = 3, Object = 4 },
+				TooltipDataLineType = { QuestObjective = 8, QuestTitle = 17, QuestPlayer = 18 },
+			}
+			local preCalls, postCalls = {}, {}
+			TooltipDataProcessor = {
+				AllTypes = "ALL",
+				AddLinePreCall = function(lt, fn)
+					preCalls[lt] = preCalls[lt] or {}
+					preCalls[lt][#preCalls[lt] + 1] = fn
+				end,
+				AddTooltipPostCall = function(k, fn)
+					postCalls[k] = postCalls[k] or {}
+					postCalls[k][#postCalls[k] + 1] = fn
+				end,
+			}
+			local secrets = setmetatable({}, { __mode = "k" })
+			function issecretvalue(v) return v == "__SECRET__" or (type(v) == "table" and secrets[v] == true) end
+			_G._markSecret = function(t) secrets[t] = true return t end
+			_G._inGroup = false
+			function IsInGroup() return _G._inGroup end
+			function UnitGUID(u)
+				if u == "player" then return "Player-1-0001" end
+				if u == "mouseover" then return "Creature-0-1-0-0-1126-000001" end
+			end
+			function UnitName(u) if u == "player" then return "Dacobo Lightweaver" end end
+			local clearHooks = {}
+			GameTooltip = {
+				lines = {},
+				IsForbidden = function() return false end,
+				HasScript = function(_, s) return s == "OnTooltipCleared" end,
+				HookScript = function(_, s, fn) if s == "OnTooltipCleared" then clearHooks[#clearHooks + 1] = fn end end,
+				GetUnit = function() return "Elder Wendigo", "mouseover" end,
+				AddLine = function(self, text) self.lines[#self.lines + 1] = text end,
+				AddDoubleLine = function(self, l, r) self.lines[#self.lines + 1] = l .. " | " .. r end,
+				NumLines = function(self) return #self.lines end,
+			}
+			_G._hover = function(rows)
+				for _, fn in ipairs(clearHooks) do fn(GameTooltip) end
+				GameTooltip.lines = { "Elder Wendigo" }
+				local data = { type = Enum.TooltipDataType.Unit, guid = UnitGUID("mouseover"), lines = { { type = 0, leftText = "Elder Wendigo" } } }
+				for _, r in ipairs(rows) do data.lines[#data.lines + 1] = r end
+				GameTooltip.processingInfo = { tooltipData = data }
+				for _, r in ipairs(rows) do
+					local hidden = false
+					for _, fn in ipairs(preCalls[r.type] or {}) do
+						if fn(GameTooltip, r) == true then hidden = true end
+					end
+					if not hidden then GameTooltip:AddLine(r.leftText) end
+				end
+				for _, fn in ipairs(postCalls[Enum.TooltipDataType.Unit] or {}) do fn(GameTooltip, data) end
+				GameTooltip.processingInfo = nil
+				return GameTooltip.lines
+			end
+		`,
+		addons: [{ name: 'Polestar', files: ['Core/Init.lua', 'Core/Compat.lua', 'Core/Hooks.lua', 'Core/LuaChunks.lua', 'Core/BagSlots.lua', 'Quests/QuestDB.lua', 'Quests/Tooltips.lua'] }],
+		script: `
+		local Q = Polestar.QuestDB
+		local T = Enum.TooltipDataLineType
+		Q.IsRunning = function() return true end
+		Q.Color = function() return { r = 1, g = 1, b = 1 } end
+		Q.ProgressText = function(o) return o.cur .. "/" .. o.max end
+		Q.GetDropChance = function() return 16 end
+		Q.ChanceText = function(c) return c .. "%" end
+		Q.ObjectivesForTalk = function() return nil end
+		Q.ObjectivesForNpc = function(id)
+			if id == 1126 then
+				return { { q = 313, kind = 2, id = 2886, name = "Wendigo Mane", cur = 6, max = 8, entry = { title = "The Grizzled Den" } } }
+			end
+		end
+		Polestar.Compat.GetQuestLevel = function(q) if q == 313 then return 7 end end
+		Polestar.Compat.GetPlayerLevel = function() return 8 end
+		Polestar.Set("qol.questTooltips", true)
+		Polestar.Set("qol.questDropChance", true)
+		Polestar.Set("qol.questTooltipsReplace", true)
+		Polestar.Fire("QUESTDB_STARTED")
+
+		-- 1. Solo: Blizzard's native quest block is replaced by Polestar's.
+		_G._inGroup = false
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+		}))
+
+		-- 2. In a group, only local player listed (by GUID): entire native block hidden.
+		_G._inGroup = true
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestPlayer, guid = "Player-1-0001", leftText = "Dacobo Lightweaver" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+		}))
+
+		-- 3. In a group, only local player listed (name fallback, no GUID): entire native block hidden.
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestPlayer, leftText = "Dacobo Lightweaver" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+		}))
+
+		-- 4. In a group, local player first then party member: keep title + party member, hide self.
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestPlayer, guid = "Player-1-0001", leftText = "Dacobo Lightweaver" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+			{ type = T.QuestPlayer, guid = "Player-1-0002", leftText = "Ellaria Milliebloom" },
+			{ type = T.QuestObjective, leftText = " - 2/8 Wendigo Mane" },
+		}))
+
+		-- 5. In a group, party member -> self -> second party member + an unmatched party-only quest.
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestPlayer, guid = "Player-1-0002", leftText = "Ellaria Milliebloom" },
+			{ type = T.QuestObjective, leftText = " - 2/8 Wendigo Mane" },
+			{ type = T.QuestPlayer, guid = "Player-1-0001", leftText = "Dacobo Lightweaver" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+			{ type = T.QuestPlayer, guid = "Player-1-0003", leftText = "Slickity Plitt" },
+			{ type = T.QuestObjective, leftText = " - 4/8 Wendigo Mane" },
+			{ type = T.QuestTitle, id = 999, leftText = "Party Only Quest" },
+			{ type = T.QuestPlayer, guid = "Player-1-0002", leftText = "Ellaria Milliebloom" },
+			{ type = T.QuestObjective, leftText = " - 1/5 Something" },
+		}))
+
+		-- 6. Secret QuestPlayer GUID fails safe (keeps Blizzard rows, does not error).
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestPlayer, guid = "__SECRET__", leftText = "Dacobo Lightweaver" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+		}))
+
+		-- 7. Replace switch off: Blizzard rows all stay.
+		Polestar.Set("qol.questTooltipsReplace", false)
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestPlayer, guid = "Player-1-0001", leftText = "Dacobo Lightweaver" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+		}))
+	` }).emitted;
+	assert.deepEqual(out, [
+		// 1. Solo
+		['Elder Wendigo', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
+		// 2. Group, self only (GUID)
+		['Elder Wendigo', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
+		// 3. Group, self only (name fallback)
+		['Elder Wendigo', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
+		// 4. Group, self then party member
+		['Elder Wendigo', 'The Grizzled Den', 'Ellaria Milliebloom', ' - 2/8 Wendigo Mane', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
+		// 5. Group, party -> self -> party + party-only quest
+		[
+			'Elder Wendigo',
+			'The Grizzled Den',
+			'Ellaria Milliebloom', ' - 2/8 Wendigo Mane',
+			'Slickity Plitt', ' - 4/8 Wendigo Mane',
+			'Party Only Quest',
+			'Ellaria Milliebloom', ' - 1/5 Something',
+			'[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%',
+		],
+		// 6. Secret GUID fail-safe
+		['Elder Wendigo', 'The Grizzled Den', 'Dacobo Lightweaver', ' - 6/8 Wendigo Mane', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
+		// 7. Replace off
+		['Elder Wendigo', 'The Grizzled Den', 'Dacobo Lightweaver', ' - 6/8 Wendigo Mane', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
+	]);
+});
