@@ -1,11 +1,12 @@
--- The flight card and /polestar chess share the same window. Only the puzzle
--- ID, progress through its forced line and solved set need to survive logout.
+-- Each character keeps a rating, solved IDs and mistakes on unfinished puzzles.
 local addon, game = ...
 local ns = Polestar
 local W, L = ns.Widgets, ns.L
 local Chess = {}
 local frame, state, puzzle, board, white, solved
-local selected, hint, feedback
+local selected, hint, feedback, motion
+local PAUSE, SLIDE = 0.35, 0.20
+local GAIN, LOSS = 25, 12.5
 local CELL, LEFT, TOP, SIDE = 44, 30, 44, 402
 -- Cburnett diagram symbols, packed by tools/media/chess.js.
 local atlas = "Interface\\AddOns\\" .. addon .. "\\Pieces"
@@ -18,14 +19,26 @@ for i, original in ipairs(game.puzzles) do original.id = i end
 for i, p in ipairs(puzzles) do
 	p.number = i
 	byID[p.id] = p
+	-- The importer seats unrated originals among similarly rated puzzles.
+	p.difficulty = p.rating or puzzles[i - 1].difficulty
 end
 
-local function nextPuzzle(after)
-	-- Once the whole pack is solved, allow playing through it again.
-	for offset = 0, #puzzles - 1 do
-		local id = puzzles[(after + offset) % #puzzles + 1].id
-		if solved == #puzzles or not state.solved[id] then return id end
+local function nextPuzzle()
+	if solved == #puzzles then
+		local last = not state.change and byID[state.index]
+		return puzzles[last and last.number % #puzzles + 1 or 1].id
 	end
+	local best, distance = nil, math.huge
+	for _, p in ipairs(puzzles) do
+		if not state.solved[p.id] and not state.skipped[p.id] then
+			local gap = math.abs(p.difficulty - state.rating)
+			if gap < distance then best, distance = p.id, gap end
+		end
+	end
+	if best then return best end
+	-- Every remaining puzzle has been skipped. Offer them again.
+	state.skipped = {}
+	return nextPuzzle()
 end
 
 local function square(i)
@@ -38,11 +51,10 @@ local function apply(move)
 	board[to], board[from] = board[from], nil
 end
 
-local function restore()
-	puzzle = byID[state.index]
+local function position(fen)
 	board = {}
 	local i = 1
-	for token in puzzle.fen:match("^%S+"):gmatch("[^/]") do
+	for token in fen:match("^%S+"):gmatch("[^/]") do
 		if tonumber(token) then
 			i = i + tonumber(token)
 		else
@@ -50,30 +62,38 @@ local function restore()
 			i = i + 1
 		end
 	end
-	white = puzzle.fen:match(" (%a) ") == "w"
-	-- We never save between the player's first move and the forced reply.
-	if state.ply ~= #puzzle.line and not (state.ply == 2 and #puzzle.line == 3) then state.ply = 0 end
-	for n = 1, state.ply do apply(puzzle.line[n]) end
-	selected, hint, feedback = nil, 0, nil
+end
+
+local function setPiece(texture, piece)
+	local x = (("PNBRQK"):find(piece:upper(), 1, true) - 1) / 8
+	local y = piece == piece:upper() and 0 or 0.5
+	texture:SetTexCoord(x, x + 0.125, y, y + 0.5)
 end
 
 local function render()
+	local done = state.ply == #puzzle.line
 	local move = puzzle.line[state.ply + 1]
-	local last = puzzle.line[state.ply]
+	local last = puzzle.line[state.ply] or (not motion and puzzle.setup)
 	local moves = puzzle.moves[state.ply / 2 + 1]
-	frame.Number:SetText(L["Puzzle %d of %d"]:format(puzzle.number, #puzzles))
+	frame.PlayerRating:SetText(L["Your rating %s"]:format(tostring(state.rating)))
 	frame.Rating:SetText(puzzle.rating and L["Lichess rating %d"]:format(puzzle.rating) or L["Unrated"])
 	frame.Score:SetText(L["%d of %d solved"]:format(solved, #puzzles))
-	frame.Turn:SetText(move and (white and L["White to move"] or L["Black to move"]) or L["Checkmate!"])
-	frame.Goal:SetText(move and (#puzzle.line - state.ply == 3 and L["Mate in two"] or L["Mate in one"]) or "")
-	frame.Status:SetText(feedback or (move and (state.ply == 2 and L["Find the checkmate."] or L["Click a piece, then click the square it should move to."]) or ""))
-	frame.Hint:SetShown(move ~= nil)
-	frame.Skip:SetShown(move ~= nil)
-	frame.Next:SetShown(move == nil)
+	local whiteTurn = white ~= (motion ~= nil)
+	frame.Turn:SetText(done and L["Checkmate!"] or (whiteTurn and L["White to move"] or L["Black to move"]))
+	local status = feedback or L["Click a piece, then click the square it should move to."]
+	if done then
+		status = state.change and L["%s points"]:format((state.change > 0 and "+" or "") .. state.change) or ""
+	end
+	frame.Status:SetText(motion and "" or status)
+	frame.Hint:SetShown(not done and not motion)
+	frame.Skip:SetShown(not done and not motion)
+	frame.Next:SetShown(done)
+	frame.Restart:SetShown(not motion)
 
 	for i, cell in ipairs(frame.Cells) do
 		local key = square(white and i or 65 - i)
 		cell.key = key
+		frame.Squares[key] = cell
 		if rawget(cell, "Rank") then cell.Rank:SetText(key:sub(2)) end
 		if rawget(cell, "File") then cell.File:SetText(key:sub(1, 1)) end
 		local piece = board[key]
@@ -81,18 +101,14 @@ local function render()
 			cell.Base:SetColorTexture(1, 0.78, 0.28, 1)
 		elseif hint == 2 and key == move:sub(3) then
 			cell.Base:SetColorTexture(0.41, 0.95, 0.67, 1)
-		elseif last and (key == last:sub(1, 2) or key == last:sub(3)) then
+		elseif last and (key == last:sub(1, 2) or key == last:sub(3, 4)) then
 			cell.Base:SetColorTexture(0.60, 0.81, 0.52, 1)
 		elseif cell.light then
 			cell.Base:SetColorTexture(0.91, 0.87, 0.76, 1)
 		else
 			cell.Base:SetColorTexture(0.36, 0.55, 0.57, 1)
 		end
-		if piece then
-			local x = (("PNBRQK"):find(piece:upper(), 1, true) - 1) / 8
-			local y = piece == piece:upper() and 0 or 0.5
-			cell.Piece:SetTexCoord(x, x + 0.125, y, y + 0.5)
-		end
+		if piece then setPiece(cell.Piece, piece) end
 		cell.Piece:SetShown(piece ~= nil)
 		local legal = selected and moves and moves:find(selected .. key, 1, true)
 		cell.Target:SetShown(legal ~= nil)
@@ -107,9 +123,75 @@ local function render()
 	end
 end
 
+local function stopMotion()
+	frame.Overlay:SetScript("OnUpdate", nil)
+	frame.Motion:Hide()
+	frame.Rook:Hide()
+	motion = nil
+end
+
+local function slide(texture, move, t)
+	local from, to = move:sub(1, 2), move:sub(3, 4)
+	local src, dst = frame.Squares[from], frame.Squares[to]
+	src.Piece:Hide()
+	setPiece(texture, board[from])
+	texture:SetPoint("TOPLEFT", frame, "TOPLEFT", LEFT + CELL * (src.col + (dst.col - src.col) * t),
+		-TOP - CELL * (src.row + (dst.row - src.row) * t))
+	texture:Show()
+end
+
+local function updateMotion(_, elapsed)
+	motion.time = motion.time + elapsed
+	local t = (motion.time - PAUSE) / SLIDE
+	if t <= 0 then return end
+	if t < 1 then
+		t = t * t * (3 - 2 * t)
+		slide(frame.Motion, motion.move, t)
+		if motion.rook then slide(frame.Rook, motion.rook, t) end
+		return
+	end
+	stopMotion()
+	if state.ply == 0 then
+		-- The supplied position includes captures, castling and promotions.
+		position(puzzle.fen)
+	else
+		apply(puzzle.line[2])
+		state.ply = 2
+	end
+	render()
+end
+
+local function animate(move)
+	motion = { move = move, time = 0 }
+	local piece = board[move:sub(1, 2)]
+	if piece:upper() == "K" then
+		local rank = move:sub(2, 2)
+		if move == "e" .. rank .. "g" .. rank then motion.rook = "h" .. rank .. "f" .. rank end
+		if move == "e" .. rank .. "c" .. rank then motion.rook = "a" .. rank .. "d" .. rank end
+	end
+	frame.Overlay:SetScript("OnUpdate", updateMotion)
+end
+
+local function restore()
+	puzzle = byID[state.index]
+	white = puzzle.fen:match(" (%a) ") == "w"
+	selected, hint, feedback = nil, 0, nil
+	if state.ply ~= #puzzle.line and not (#puzzle.line == 3 and (state.ply == 1 or state.ply == 2)) then state.ply = 0 end
+	if state.ply == 0 then
+		position(puzzle.before)
+		animate(puzzle.setup)
+	else
+		position(puzzle.fen)
+		for n = 1, state.ply do apply(puzzle.line[n]) end
+		-- A close or logout during a reply leaves the player's move saved.
+		if state.ply == 1 and #puzzle.line == 3 then animate(puzzle.line[2]) end
+	end
+	render()
+end
+
 local function click(cell)
 	local move = puzzle.line[state.ply + 1]
-	if not move then return end
+	if motion or not move then return end
 	local key = cell.key
 	local piece = board[key]
 	local hinted = hint > 0
@@ -123,14 +205,20 @@ local function click(cell)
 			apply(move)
 			state.ply = state.ply + 1
 			if puzzle.line[state.ply + 1] then
-				apply(puzzle.line[state.ply + 1])
-				state.ply = state.ply + 1
+				animate(puzzle.line[state.ply + 1])
 			elseif not state.solved[state.index] then
+				state.change = state.missed[state.index] and -math.min(LOSS, state.rating) or GAIN
+				state.rating = state.rating + state.change
+				state.missed[state.index] = nil
 				state.solved[state.index] = true
+				state.skipped = {}
 				solved = solved + 1
 			end
 			selected = nil
 		else
+			if not state.solved[state.index] and puzzle.moves[state.ply / 2 + 1]:find(selected .. key, 1, true) then
+				state.missed[state.index] = true
+			end
 			feedback = L["Try another move."]
 		end
 	end
@@ -139,7 +227,7 @@ end
 
 local function showHint()
 	local move = puzzle.line[state.ply + 1]
-	if not move then return end
+	if motion or not move then return end
 	selected = move:sub(1, 2)
 	hint = math.min(2, hint + 1)
 	feedback = hint == 1 and L["Move the highlighted piece."] or L["Move from %s to %s."]:format(selected, move:sub(3))
@@ -147,14 +235,15 @@ local function showHint()
 end
 
 local function restart()
-	state.ply = 0
+	if motion then return end
+	state.ply, state.change = 0, nil
 	restore()
-	render()
 end
 
 local function advance()
-	state.index = nextPuzzle(state.ordered and puzzle.number or 0)
-	state.ordered = true
+	if motion then return end
+	if not state.solved[state.index] then state.skipped[state.index] = true end
+	state.index = nextPuzzle()
 	restart()
 end
 
@@ -175,7 +264,10 @@ local function build()
 	f.psBgAlpha = 1
 	ns.Theme.Skin(f, "window")
 	ns.CloseOnEscape("BrotherstarChessFrame")
-	f:SetScript("OnHide", function() ns.UnregisterEvent("PLAYER_REGEN_DISABLED", onCombat) end)
+	f:SetScript("OnHide", function()
+		stopMotion()
+		ns.UnregisterEvent("PLAYER_REGEN_DISABLED", onCombat)
+	end)
 	f:SetScript("OnShow", function() ns.RegisterEvent("PLAYER_REGEN_DISABLED", onCombat) end)
 
 	local header = CreateFrame("Frame", nil, f)
@@ -191,13 +283,14 @@ local function build()
 	f.Restart = W.IconButton(f, "reset", 26, L["Restart puzzle"], restart)
 	f.Restart:SetPoint("RIGHT", close, "LEFT", -4, 0)
 
-	f.Cells = {}
+	f.Cells, f.Squares = {}, {}
 	for i = 1, 64 do
 		local row, col = math.floor((i - 1) / 8), (i - 1) % 8
 		local cell = CreateFrame("Button", nil, f)
 		f.Cells[i] = cell
 		cell:SetSize(CELL, CELL)
 		cell:SetPoint("TOPLEFT", f, "TOPLEFT", LEFT + col * CELL, -TOP - row * CELL)
+		cell.col, cell.row = col, row
 		cell.light = (row + col) % 2 == 0
 		cell.Base = cell:CreateTexture(nil, "BACKGROUND")
 		cell.Base:SetAllPoints()
@@ -222,6 +315,19 @@ local function build()
 		cell:SetScript("OnClick", click)
 	end
 
+	-- A separate frame keeps the sliding piece above every square.
+	f.Overlay = CreateFrame("Frame", nil, f)
+	f.Overlay:SetAllPoints(f)
+	f.Overlay:SetFrameLevel(f:GetFrameLevel() + 2)
+	local function movingPiece()
+		local texture = f.Overlay:CreateTexture(nil, "ARTWORK")
+		texture:SetSize(CELL, CELL)
+		texture:SetTexture(atlas)
+		texture:Hide()
+		return texture
+	end
+	f.Motion, f.Rook = movingPiece(), movingPiece()
+
 	local function label(y, role, color)
 		local t = W.Text(f, role, color)
 		t:SetPoint("TOPLEFT", f, "TOPLEFT", SIDE, -y)
@@ -230,10 +336,9 @@ local function build()
 		t:SetWordWrap(true)
 		return t
 	end
-	f.Number = label(48, "note", "textDim")
-	f.Turn = label(79, "label", "title")
-	f.Goal = label(102, "body", "text")
-	f.Rating = label(125, "note", "textDim")
+	f.PlayerRating = label(48, "label", "title")
+	f.Turn = label(116, "label", "text")
+	f.Rating = label(73, "note", "textDim")
 	f.Status = label(160, "body", "text")
 	f.Score = label(376, "note", "textDim")
 	f.Hint = W.Button(f, L["Hint"], showHint, { width = 144, height = 32 })
@@ -258,15 +363,17 @@ function Chess.Open()
 	for id, done in pairs(state.solved) do
 		if done and byID[id] then solved = solved + 1 end
 	end
-	-- On upgrade, finish a partially solved mate in two before starting
-	-- the new order. Old puzzle numbers otherwise jump far into the pack.
+	if type(state.missed) ~= "table" then state.missed = {} end
+	if type(state.skipped) ~= "table" then state.skipped = {} end
 	local saved = byID[state.index]
-	local inProgress = saved and state.ply == 2 and #saved.line == 3
-	if not saved or (not state.ordered and not inProgress) then
-		state.index, state.ply, state.ordered = nextPuzzle(0), 0, true
+	if type(state.rating) ~= "number" then
+		state.rating = state.ordered and saved and saved.difficulty or puzzles[1].difficulty
 	end
+	if not saved or (not state.ordered and state.ply ~= 2) then
+		state.index, state.ply, state.change = nextPuzzle(), 0, nil
+	end
+	state.ordered = true
 	restore()
-	render()
 	frame:Show()
 	return true
 end

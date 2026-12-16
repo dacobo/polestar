@@ -49,139 +49,204 @@ function run(script) {
 				stub.advance(1)
 			end
 			local function frame() return stub.frame("BrotherstarChessFrame") end
+			local function cell(key)
+				for _, b in ipairs(frame().Cells) do if b.key == key then return b end end
+			end
 			${script}`,
 	}).emitted;
 }
 
-test('chess plays on a flight without loading Arcade and resumes after landing', () => {
+test('the flight card opens chess without loading Arcade and landing interrupts the opening move safely', () => {
 	const results = run(`
 		flight()
 		local c = stub.frame("PolestarArcadeOffer")
 		emit(A.Available("chess") and c and c.Ask.Games.chess:IsShown() or false)
 		emit(C_AddOns.IsAddOnLoaded("BrotherstarChess"))
-		if not c then return end
 		c.Ask.Games.chess:Click()
 		emit({ A.Active(), Polestar.Get("arcade.game"), C_AddOns.IsAddOnLoaded("Polestar_Arcade") })
-		frame().Skip:Click()
+		stub.advance(.44)
 		M.GetFlight = function() return true, 9 end
 		A.Tick()
 		emit(A.IsOpen())
+		m.land()
+		M.GetFlight = function() return false end
 		A.Landed()
+		stub.advance(1)
 		Polestar.RunCommand("chess")
-		emit({ A.Active(), frame().Number:GetText() })
+		stub.advance(.6)
+		emit({ A.Active(), frame().Rating:GetText(), frame().Turn:GetText() })
 	`);
-	assert.deepEqual(results, [true, false, ['chess', 'chess', false], false, ['chess', 'Puzzle 2 of 1088']]);
+	assert.deepEqual(results, [true, false, ['chess', 'chess', false], false, ['chess', 'Lichess rating 400', 'White to move']]);
 });
 
-test('the board rejects a wrong move, gives a two-stage hint and flips for Black', () => {
+test('a clean solve adds 25 once and selects the nearest unsolved puzzle, then a skip leaves the rating alone', () => {
 	const results = run(`
 		Polestar.RunCommand("chess")
-		local f = frame()
-		local function cell(key)
-			for _, b in ipairs(f.Cells) do if b.key == key then return b end end
-		end
-		emit({ f.Cells[1].key, f.Turn:GetText(), f.Goal:GetText() })
+		local f, db = frame(), BrotherstarChessDB
+		stub.advance(.6)
+		emit({ f.PlayerRating:GetText(), f.Turn:GetText(), f.Status:GetText() })
 		cell("e1"):Click()
-		emit({ cell("e7").Target:IsShown(), cell("b8").Target:IsShown() })
-		cell("e7"):Click()
-		emit({ f.Status:GetText(), cell("e1").Piece:IsShown(), cell("e7").Piece:IsShown() })
-		f.Hint:Click()
-		emit(f.Status:GetText())
-		f.Hint:Click()
-		emit(f.Status:GetText())
 		cell("e8"):Click()
-		emit({ f.Turn:GetText(), f.Score:GetText(), f.Next:IsShown(), f.Hint:IsShown() })
+		emit({ db.rating, f.Score:GetText(), f.Status:GetText() })
 		f.Restart:Click()
+		stub.advance(.6)
 		cell("e1"):Click()
 		cell("e8"):Click()
-		emit(f.Score:GetText())
 		f.Next:Click()
-		emit({ f.Cells[1].key, f.Turn:GetText() })
+		stub.advance(.6)
+		emit({ db.rating, f.Rating:GetText(), f.Score:GetText() })
+		f.Skip:Click()
+		stub.advance(.6)
+		emit({ db.rating, f.Rating:GetText() })
 	`);
 	assert.deepEqual(results, [
-		['a8', 'White to move', 'Mate in one'], [true, false], ['Try another move.', true, false],
-		'Move the highlighted piece.', 'Move from e1 to e8.', ['Checkmate!', '1 of 1088 solved', true, false],
-		'1 of 1088 solved', ['h1', 'Black to move'],
+		['Your rating 400', 'White to move', 'Click a piece, then click the square it should move to.'],
+		[425, '1 of 1088 solved', '+25 points'], [425, 'Lichess rating 424', '1 of 1088 solved'],
+		[425, 'Lichess rating 422'],
 	]);
 });
 
-test('a forced reply and a capture survive combat and a window reopen', () => {
+test('wrong guesses cost 12.5 only on completion, across restarts, skips, hints and reopens', () => {
+	const results = run(`
+		Polestar.RunCommand("chess")
+		local f, db = frame(), BrotherstarChessDB
+		stub.advance(.6)
+		cell("e1"):Click()
+		emit({ cell("e7").Target:IsShown(), cell("b8").Target:IsShown() })
+		cell("e7"):Click()
+		cell("e6"):Click()
+		emit({ f.Status:GetText(), db.rating, cell("e1").Piece:IsShown() })
+		f.Restart:Click()
+		stub.advance(.6)
+		f.Skip:Click()
+		stub.advance(.6)
+		emit({ db.rating, f.Cells[1].key, f.Turn:GetText() })
+		A.PutAway()
+		db.index = "07Wub"
+		Polestar.RunCommand("chess")
+		stub.advance(.6)
+		f.Hint:Click()
+		emit(f.Status:GetText())
+		f.Hint:Click()
+		emit(f.Status:GetText())
+		cell("e8"):Click()
+		emit({ db.rating, f.PlayerRating:GetText(), f.Status:GetText(), f.Turn:GetText() })
+		f.Next:Click()
+		emit({ db.rating, f.Rating:GetText() })
+	`);
+	assert.deepEqual(results, [
+		[true, false], ['Try another move.', 400, true], [400, 'h1', 'Black to move'],
+		'Move the highlighted piece.', 'Move from e1 to e8.',
+		[387.5, 'Your rating 387.5', '-12.5 points', 'Checkmate!'], [387.5, 'Lichess rating 403'],
+	]);
+});
+
+test('the opening pauses, slides over the captured piece, then lets the player move', () => {
+	const results = run(`
+		Polestar.RunCommand("chess")
+		local f = frame()
+		stub.advance(.30)
+		emit({ f.Turn:GetText(), cell("f6").Piece:IsShown(), f.Motion:IsShown(), f.Hint:IsShown() })
+		cell("e1"):Click()
+		cell("e8"):Click()
+		stub.advance(.15)
+		local _, _, _, x, y = f.Motion:GetPoint()
+		emit({ f.Motion:IsShown(), cell("f6").Piece:IsShown(), cell("e8").Piece:IsShown(),
+			math.floor(x + .5), math.floor(y + .5) })
+		stub.advance(.15)
+		emit({ f.Turn:GetText(), f.Motion:IsShown(), cell("f6").Piece:IsShown(), BrotherstarChessDB.ply })
+	`);
+	assert.deepEqual(results, [['Black to move', true, false, false], [true, false, true, 228, -88],
+		['White to move', false, false, 0]]);
+});
+
+test('castling moves both pieces and a pawn promotes when the slide ends', () => {
+	const results = run(`
+		BrotherstarChessDB = { index = "05WPb", ordered = true }
+		Polestar.RunCommand("chess")
+		local f = frame()
+		stub.advance(.45)
+		emit({ f.Motion:IsShown(), f.Rook:IsShown(), cell("h1").Piece:IsShown() })
+		stub.advance(.15)
+		emit({ f.Rook:IsShown(), cell("g1").Piece:IsShown(), cell("f1").Piece:IsShown() })
+		A.PutAway()
+		BrotherstarChessDB.index = "00b3n"
+		Polestar.RunCommand("chess")
+		stub.advance(.45)
+		emit(f.Motion.texCoord[1])
+		stub.advance(.15)
+		emit(cell("b8").Piece.texCoord[1])
+	`);
+	assert.deepEqual(results, [[true, true, false], [false, true, true], 0, 0.5]);
+});
+
+test('a forced reply resumes after combat and gives no mate clue on either turn', () => {
 	const results = run(`
 		BrotherstarChessDB = { index = 5, ordered = true }
 		Polestar.RunCommand("chess")
 		local f = frame()
-		emit(f.Goal:GetText())
-		f.Cells[17]:Click() -- Qa6
-		f.Cells[3]:Click() -- Qxc8+ Qd8
-		emit({ BrotherstarChessDB.ply, f.Goal:GetText(), f.Cells[4].Piece:IsShown(), f.Cells[44].Piece:IsShown() })
+		stub.advance(.6)
+		emit({ f.Rating:GetText(), f.Status:GetText() })
+		cell("a6"):Click()
+		cell("c8"):Click()
+		stub.advance(.45)
+		emit({ BrotherstarChessDB.ply, f.Motion:IsShown(), f.Hint:IsShown() })
 		stub.inCombat = true
 		stub.fire("PLAYER_REGEN_DISABLED")
-		emit({ A.IsOpen(), A.Open("chess") })
+		stub.advance(1)
+		emit({ A.IsOpen(), A.Open("chess"), BrotherstarChessDB.ply })
 		stub.inCombat = false
 		Polestar.RunCommand("chess")
-		f.Cells[3]:Click()
-		f.Cells[4]:Click()
+		stub.advance(.6)
+		emit({ BrotherstarChessDB.ply, f.Status:GetText(), cell("d8").Piece:IsShown(), cell("d3").Piece:IsShown() })
+		cell("c8"):Click()
+		cell("d8"):Click()
 		emit({ f.Turn:GetText(), f.Score:GetText() })
 	`);
-	assert.deepEqual(results, ['Mate in two', [2, 'Mate in one', true, false], [false, false], ['Checkmate!', '1 of 1088 solved']]);
+	const prompt = 'Click a piece, then click the square it should move to.';
+	assert.deepEqual(results, [['Unrated', prompt], [1, true, false], [false, false, 1],
+		[2, prompt, true, false], ['Checkmate!', '1 of 1088 solved']]);
 });
 
-test('original saves keep their position and Lichess saves resume by puzzle ID', () => {
+test('a saved Lichess position keeps its difficulty and a miss on the second turn still counts', () => {
 	const results = run(`
-		BrotherstarChessDB = { index = 5, ply = 2, solved = { [1] = true, [64] = true } }
+		BrotherstarChessDB = { index = "006HV", ordered = true, ply = 2, solved = { ["000rZ"] = true, [1] = true } }
 		Polestar.RunCommand("chess")
 		local f = frame()
-		emit({ f.Rating:GetText(), f.Goal:GetText(), f.Score:GetText() })
-		f.Skip:Click()
-		emit({ f.Number:GetText(), f.Rating:GetText() })
-		A.PutAway()
-		BrotherstarChessDB = { index = "006HV", ply = 2, solved = { ["000rZ"] = true, [1] = true } }
-		Polestar.RunCommand("chess")
 		f.Hint:Click()
 		f.Hint:Click()
-		emit({ f.Rating:GetText(), f.Status:GetText(), f.Score:GetText() })
+		emit({ f.PlayerRating:GetText(), f.Status:GetText(), f.Score:GetText() })
+		cell("c1"):Click()
+		cell("a1"):Click()
+		emit({ BrotherstarChessDB.rating, f.Score:GetText() })
+		f.Next:Click()
+		emit(f.Rating:GetText())
 	`);
-	assert.deepEqual(results, [
-		['Unrated', 'Mate in one', '2 of 1088 solved'],
-		['Puzzle 1 of 1088', 'Lichess rating 400'],
-		['Lichess rating 1132', 'Move from d1 to a1.', '2 of 1088 solved'],
-	]);
-});
-
-test('the new order starts at the easiest unsolved puzzle and survives a reopen', () => {
-	const results = run(`
-		BrotherstarChessDB = { index = 1, ply = 1, solved = { [1] = true, ["07Wub"] = true, ["06hgM"] = true } }
-		Polestar.RunCommand("chess")
-		local f = frame()
-		emit({ f.Number:GetText(), f.Rating:GetText(), f.Score:GetText() })
-		f.Skip:Click()
-		A.PutAway()
-		Polestar.RunCommand("chess")
-		emit({ f.Number:GetText(), f.Rating:GetText() })
-	`);
-	assert.deepEqual(results, [
-		['Puzzle 2 of 1088', 'Lichess rating 403', '3 of 1088 solved'],
-		['Puzzle 4 of 1088', 'Lichess rating 421'],
-	]);
+	assert.deepEqual(results, [['Your rating 1132', 'Move from d1 to a1.', '2 of 1088 solved'],
+		[1119.5, '3 of 1088 solved'], 'Lichess rating 1119']);
 });
 
 test('all puzzles are playable through the board, then the pack wraps to the first', () => {
 	const [result] = run(`
 		Polestar.RunCommand("chess")
 		local f = frame()
-		local seen, rating, rated = {}, 0, 0
+		local seen, rated = {}, 0
 		for n = 1, 1088 do
 			local id = BrotherstarChessDB.index
-			assert(not seen[id] and f.Number:GetText() == ("Puzzle %d of 1088"):format(n))
+			assert(not seen[id])
 			seen[id] = true
 			if type(id) == "string" then
 				local nextRating = tonumber(f.Rating:GetText():match("^Lichess rating (%d+)$"))
-				assert(nextRating >= rating)
-				rating, rated = nextRating, rated + 1
+				assert(nextRating >= 400)
+				rated = rated + 1
 			else
 				assert(f.Rating:GetText() == "Unrated")
 			end
 			for step = 1, 2 do
+				local update = f.Overlay:GetScript("OnUpdate")
+				update(f.Overlay, .45)
+				assert(f.Motion:IsShown())
+				update(f.Overlay, .15)
 				f.Hint:Click()
 				f.Hint:Click()
 				local to = f.Status:GetText():match("to (%l%d)%.")
@@ -197,9 +262,9 @@ test('all puzzles are playable through the board, then the pack wraps to the fir
 			assert(BrotherstarChessDB.solved[id])
 			f.Next:Click()
 		end
-		emit({ f.Number:GetText(), f.Score:GetText(), rated, rating })
+		emit({ f.Score:GetText(), rated, BrotherstarChessDB.index })
 	`);
-	assert.deepEqual(result, ['Puzzle 1 of 1088', '1088 of 1088 solved', 1024, 2373]);
+	assert.deepEqual(result, ['1088 of 1088 solved', 1024, '07Wub']);
 });
 
 test('flight settings list installed games and switching puts the previous game away', () => {
@@ -248,7 +313,7 @@ test('loading a saved game reconstructs the position and a fight during a flight
 		flight()
 		A.Play("chess")
 		local f = frame()
-		emit({ f.Goal:GetText(), f.Score:GetText(), f.Cells[17].Piece:IsShown(), f.Cells[4].Piece:IsShown() })
+		emit({ f.Turn:GetText(), f.Score:GetText(), f.Cells[17].Piece:IsShown(), f.Cells[4].Piece:IsShown() })
 		stub.inCombat = true
 		stub.fire("PLAYER_REGEN_DISABLED")
 		local count = 0
@@ -257,5 +322,5 @@ test('loading a saved game reconstructs the position and a fight during a flight
 		end
 		emit({ A.IsOpen(), count })
 	`);
-	assert.deepEqual(results, [['Mate in one', '1 of 1088 solved', false, true], [false, 1]]);
+	assert.deepEqual(results, [['White to move', '1 of 1088 solved', false, true], [false, 1]]);
 });

@@ -107,7 +107,8 @@ def generate(rows):
         if group not in groups or groups[group] == 256:
             continue
         # The first move in the export is the opponent's setup move.
-        board.push_uci(moves[0])
+        before = board.board_fen()
+        setup = board.push_uci(moves[0]).uci()
         fen = board.fen()
         key = (board.board_fen(), board.turn)
         if key in seen or not board.is_valid():
@@ -124,7 +125,8 @@ def generate(rows):
         groups[group] += 1
         rating = int(row["Rating"])
         samples[len(moves) - 1].append((*features(fen, moves[1]), rating))
-        entry = (f'\t{{ id = "{puzzle_id}", rating = {rating}, fen = "{fen}", line = {{ "{line}" }},\n'
+        entry = (f'\t{{ id = "{puzzle_id}", rating = {rating}, before = "{before}", setup = "{setup}", '
+                 f'fen = "{fen}", line = {{ "{line}" }},\n'
                  f'\t\tmoves = {{ "{legal}" }} }},\n')
         entries.append((rating, entry))
         if len(seen) == 1024:
