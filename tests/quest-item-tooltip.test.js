@@ -190,8 +190,10 @@ test('questTooltipsReplace hides own native rows in a group while keeping party 
 				AddDoubleLine = function(self, l, r) self.lines[#self.lines + 1] = l .. " | " .. r end,
 				NumLines = function(self) return #self.lines end,
 			}
-			_G._hover = function(rows)
-				for _, fn in ipairs(clearHooks) do fn(GameTooltip) end
+			_G._hover = function(rows, skipClear)
+				if not skipClear then
+					for _, fn in ipairs(clearHooks) do fn(GameTooltip) end
+				end
 				GameTooltip.lines = { "Elder Wendigo" }
 				local data = { type = Enum.TooltipDataType.Unit, guid = UnitGUID("mouseover"), lines = { { type = 0, leftText = "Elder Wendigo" } } }
 				for _, r in ipairs(rows) do data.lines[#data.lines + 1] = r end
@@ -289,6 +291,42 @@ test('questTooltipsReplace hides own native rows in a group while keeping party 
 			{ type = T.QuestPlayer, guid = "Player-1-0001", leftText = "Dacobo Lightweaver" },
 			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
 		}))
+
+		-- 8. Polestar hidden (solo): Blizzard rows stay untouched, Polestar adds nothing.
+		Polestar.Set("qol.questTooltipsReplace", true)
+		Polestar.SetHidden(true)
+		_G._inGroup = false
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+		}))
+
+		-- 9. Polestar hidden (group): both self and party member rows stay untouched.
+		_G._inGroup = true
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestPlayer, guid = "Player-1-0001", leftText = "Dacobo Lightweaver" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+			{ type = T.QuestPlayer, guid = "Player-1-0002", leftText = "Ellaria Milliebloom" },
+			{ type = T.QuestObjective, leftText = " - 2/8 Wendigo Mane" },
+		}))
+
+		-- 10. Rebuilt group tooltip without OnTooltipCleared (before >= last.lines):
+		-- hiding self rows invalidates the decoration cache so Polestar still appends self progress.
+		Polestar.SetHidden(false)
+		_G._inGroup = false
+		_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+		})
+		_G._inGroup = true
+		emit(_G._hover({
+			{ type = T.QuestTitle, id = 313, leftText = "The Grizzled Den" },
+			{ type = T.QuestPlayer, guid = "Player-1-0001", leftText = "Dacobo Lightweaver" },
+			{ type = T.QuestObjective, leftText = " - 6/8 Wendigo Mane" },
+			{ type = T.QuestPlayer, guid = "Player-1-0002", leftText = "Ellaria Milliebloom" },
+			{ type = T.QuestObjective, leftText = " - 2/8 Wendigo Mane" },
+		}, true))
 	` }).emitted;
 	assert.deepEqual(out, [
 		// 1. Solo
@@ -313,5 +351,11 @@ test('questTooltipsReplace hides own native rows in a group while keeping party 
 		['Elder Wendigo', 'The Grizzled Den', 'Dacobo Lightweaver', ' - 6/8 Wendigo Mane', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
 		// 7. Replace off
 		['Elder Wendigo', 'The Grizzled Den', 'Dacobo Lightweaver', ' - 6/8 Wendigo Mane', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
+		// 8. Polestar hidden (solo)
+		['Elder Wendigo', 'The Grizzled Den', ' - 6/8 Wendigo Mane'],
+		// 9. Polestar hidden (group)
+		['Elder Wendigo', 'The Grizzled Den', 'Dacobo Lightweaver', ' - 6/8 Wendigo Mane', 'Ellaria Milliebloom', ' - 2/8 Wendigo Mane'],
+		// 10. Group rebuild without OnTooltipCleared
+		['Elder Wendigo', 'The Grizzled Den', 'Ellaria Milliebloom', ' - 2/8 Wendigo Mane', '[7] The Grizzled Den:', '  Wendigo Mane 6/8  16%'],
 	]);
 });

@@ -389,7 +389,7 @@ end
 local function hideQuestRow(_, kind, id, name, row, rowType, data)
 	-- Another tooltip: its rows start afresh, whatever the last one's title did.
 	if data ~= rowState.data then resetRowState(data) end
-	if not (tooltipsOn() and ns.Get("qol.questTooltipsReplace")) then
+	if ns.Hidden() or not (tooltipsOn() and ns.Get("qol.questTooltipsReplace")) then
 		rowState.matched, rowState.hideAll, rowState.hideSelf = false, false, false
 		return false
 	end

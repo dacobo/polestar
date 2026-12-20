@@ -326,10 +326,12 @@ end
 Hooks.OnObjectTooltip = objectTooltip
 
 -- One of the client's quest rows, before it is drawn: true leaves it out. A
--- tooltip whose data cannot be read (secret values) keeps its rows.
+-- tooltip whose data cannot be read (secret values) keeps its rows. While
+-- Polestar is hidden (ns.Hidden) no module adds replacement lines, so the
+-- client's own rows stay untouched.
 local ROW_TYPES = { "QuestTitle", "QuestObjective", "QuestPlayer" }
 local function questRow(tooltip, row, rowType)
-	if ns.LiteMode and ns.LiteMode() then return nil end
+	if ns.Hidden() or (ns.LiteMode and ns.LiteMode()) then return nil end
 	if tooltip ~= GameTooltip or forbidden(tooltip) or #lists.row == 0 then return nil end
 	if type(row) ~= "table" or secret(row) then return nil end
 	local info = tooltip.processingInfo
@@ -340,12 +342,14 @@ local function questRow(tooltip, row, rowType)
 	if not T or secret(dataType) then return nil end
 	local kind, id, name
 	if dataType == T.Unit then
+		if #lists.unit == 0 then return nil end
 		-- The unit as the post-call finds it (unitTooltip), and its NPC as the
 		-- UnitLines callbacks read it: a row is only left out for a unit
 		-- they can name.
 		local unit = unitOf(tooltip, data)
 		kind, id = "unit", unit and ns.Compat.GetNpcID(unit)
 	elseif dataType == T.Object then
+		if #lists.object == 0 then return nil end
 		kind = "object"
 		id, name = objectOf(data)
 	end
@@ -355,6 +359,13 @@ local function questRow(tooltip, row, rowType)
 	for i = 1, #list do
 		local ok, res = pcall(list[i].fn, tooltip, kind, id, name, row, rowType, data)
 		if not ok then report(res) elseif res == true then hide = true end
+	end
+	-- A primary build that left a client row out must always run its post-call
+	-- even if OnTooltipCleared did not fire before the rebuild (e.g. when a
+	-- party member's kept rows make the line count >= the previous build's).
+	if hide then
+		local append = info.append
+		if secret(append) or not append then added[tooltip] = nil end
 	end
 	return hide
 end
