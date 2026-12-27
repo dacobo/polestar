@@ -1,4 +1,4 @@
--- Each character keeps a rating, solved IDs and mistakes on unfinished puzzles.
+-- All characters share the same puzzle, rating and solve history.
 local addon, game = ...
 local ns = Polestar
 local W, L = ns.Widgets, ns.L
@@ -6,7 +6,7 @@ local Chess = {}
 local frame, state, puzzle, board, white, solved
 local selected, hint, feedback, motion
 local PAUSE, SLIDE = 0.35, 0.20
-local GAIN, LOSS = 25, 12.5
+local START, LOSS = 1200, 12.5
 local CELL, LEFT, TOP, SIDE = 44, 30, 44, 402
 -- Cburnett diagram symbols, packed by tools/media/chess.js.
 local atlas = "Interface\\AddOns\\" .. addon .. "\\Pieces"
@@ -17,20 +17,16 @@ local files = "abcdefgh"
 local puzzles, byID = game.playlist, {}
 for i, original in ipairs(game.puzzles) do original.id = i end
 for i, p in ipairs(puzzles) do
-	p.number = i
 	byID[p.id] = p
 	-- The importer seats unrated originals among similarly rated puzzles.
 	p.difficulty = p.rating or puzzles[i - 1].difficulty
 end
 
 local function nextPuzzle()
-	if solved == #puzzles then
-		local last = not state.change and byID[state.index]
-		return puzzles[last and last.number % #puzzles + 1 or 1].id
-	end
+	local replay = solved == #puzzles
 	local best, distance = nil, math.huge
 	for _, p in ipairs(puzzles) do
-		if not state.solved[p.id] and not state.skipped[p.id] then
+		if (replay or not state.solved[p.id]) and not state.skipped[p.id] then
 			local gap = math.abs(p.difficulty - state.rating)
 			if gap < distance then best, distance = p.id, gap end
 		end
@@ -41,9 +37,68 @@ local function nextPuzzle()
 	return nextPuzzle()
 end
 
+-- Import old per-character saves as each character first opens chess. The
+-- starting boost only applies once, so losing points sticks across logins.
+local function loadProgress()
+	local old = type(BrotherstarChessDB) == "table" and BrotherstarChessDB or nil
+	if type(BrotherstarChessAccount) ~= "table" then BrotherstarChessAccount = {} end
+	state = BrotherstarChessAccount
+	local first = type(state.rating) ~= "number"
+	if first then state.rating = START end
+	for _, key in ipairs({ "solved", "missed", "skipped" }) do
+		if type(state[key]) ~= "table" then state[key] = {} end
+		if old and type(old[key]) == "table" then
+			for id, value in pairs(old[key]) do
+				if value and byID[id] then state[key][id] = true end
+			end
+		end
+	end
+	if old then
+		local saved = byID[old.index]
+		local rating = tonumber(old.rating) or (old.ordered and saved and saved.difficulty) or 0
+		local midGame = saved and #saved.line == 3 and (old.ply == 1 or old.ply == 2)
+		if first and saved and not state.solved[old.index] and (midGame or (old.ordered and saved.difficulty >= START)) then
+			state.index, state.ply = old.index, old.ply
+		elseif rating > state.rating and state.ply == 0 then
+			state.index = nil
+		end
+		state.rating = math.max(state.rating, rating)
+		BrotherstarChessDB = nil
+	end
+	solved = 0
+	for id, done in pairs(state.solved) do
+		if done and byID[id] then solved = solved + 1 end
+	end
+	if not byID[state.index] or (old and state.solved[state.index] and state.ply == 0) then
+		state.index, state.ply = nextPuzzle(), 0
+	end
+end
+
+local function score()
+	-- Take large steps while finding a match, then settle near the top of the pack.
+	local gain = state.rating < 1600 and 100 or state.rating < 2000 and 50 or 25
+	if state.missed[state.index] then
+		state.rating = math.max(0, state.rating - LOSS)
+	elseif state.rating < puzzles[#puzzles].difficulty then
+		state.rating = math.min(puzzles[#puzzles].difficulty, state.rating + gain)
+	end
+	state.missed[state.index] = nil
+	state.solved[state.index] = true
+	state.skipped = {}
+	solved = solved + 1
+end
+
 local function square(i)
 	local file = (i - 1) % 8 + 1
 	return files:sub(file, file) .. (8 - math.floor((i - 1) / 8))
+end
+
+-- Inspect the board before applying a live move. Restoring a saved board is silent.
+local function sound(move)
+	local from, to = move:sub(1, 2), move:sub(3, 4)
+	local capture = board[to] or (board[from]:upper() == "P" and from:sub(1, 1) ~= to:sub(1, 1))
+	local file = capture and "Capture.ogg" or "Move.ogg"
+	ns.PlaySoundFile("Interface\\AddOns\\" .. addon .. "\\" .. file, "SFX")
 end
 
 local function apply(move)
@@ -75,16 +130,11 @@ local function render()
 	local move = puzzle.line[state.ply + 1]
 	local last = puzzle.line[state.ply] or (not motion and puzzle.setup)
 	local moves = puzzle.moves[state.ply / 2 + 1]
-	frame.PlayerRating:SetText(L["Your rating %s"]:format(tostring(state.rating)))
-	frame.Rating:SetText(puzzle.rating and L["Lichess rating %d"]:format(puzzle.rating) or L["Unrated"])
 	frame.Score:SetText(L["%d of %d solved"]:format(solved, #puzzles))
 	local whiteTurn = white ~= (motion ~= nil)
 	frame.Turn:SetText(done and L["Checkmate!"] or (whiteTurn and L["White to move"] or L["Black to move"]))
 	local status = feedback or L["Click a piece, then click the square it should move to."]
-	if done then
-		status = state.change and L["%s points"]:format((state.change > 0 and "+" or "") .. state.change) or ""
-	end
-	frame.Status:SetText(motion and "" or status)
+	frame.Status:SetText((motion or done) and "" or status)
 	frame.Hint:SetShown(not done and not motion)
 	frame.Skip:SetShown(not done and not motion)
 	frame.Next:SetShown(done)
@@ -150,6 +200,7 @@ local function updateMotion(_, elapsed)
 		if motion.rook then slide(frame.Rook, motion.rook, t) end
 		return
 	end
+	sound(motion.move)
 	stopMotion()
 	if state.ply == 0 then
 		-- The supplied position includes captures, castling and promotions.
@@ -202,17 +253,13 @@ local function click(cell)
 		selected = key
 	elseif selected then
 		if selected .. key == move then
+			sound(move)
 			apply(move)
 			state.ply = state.ply + 1
 			if puzzle.line[state.ply + 1] then
 				animate(puzzle.line[state.ply + 1])
 			elseif not state.solved[state.index] then
-				state.change = state.missed[state.index] and -math.min(LOSS, state.rating) or GAIN
-				state.rating = state.rating + state.change
-				state.missed[state.index] = nil
-				state.solved[state.index] = true
-				state.skipped = {}
-				solved = solved + 1
+				score()
 			end
 			selected = nil
 		else
@@ -236,13 +283,13 @@ end
 
 local function restart()
 	if motion then return end
-	state.ply, state.change = 0, nil
+	state.ply = 0
 	restore()
 end
 
 local function advance()
 	if motion then return end
-	if not state.solved[state.index] then state.skipped[state.index] = true end
+	if solved == #puzzles or not state.solved[state.index] then state.skipped[state.index] = true end
 	state.index = nextPuzzle()
 	restart()
 end
@@ -336,17 +383,15 @@ local function build()
 		t:SetWordWrap(true)
 		return t
 	end
-	f.PlayerRating = label(48, "label", "title")
-	f.Turn = label(116, "label", "text")
-	f.Rating = label(73, "note", "textDim")
-	f.Status = label(160, "body", "text")
+	f.Turn = label(48, "label", "text")
+	f.Status = label(88, "body", "text")
 	f.Score = label(376, "note", "textDim")
 	f.Hint = W.Button(f, L["Hint"], showHint, { width = 144, height = 32 })
-	f.Hint:SetPoint("TOPLEFT", f, "TOPLEFT", SIDE, -246)
+	f.Hint:SetPoint("TOPLEFT", f, "TOPLEFT", SIDE, -201)
 	f.Skip = W.IconButton(f, "skip", 30, L["Skip puzzle"], advance)
-	f.Skip:SetPoint("TOPLEFT", f, "TOPLEFT", SIDE + 57, -286)
+	f.Skip:SetPoint("TOPLEFT", f, "TOPLEFT", SIDE + 57, -246)
 	f.Next = W.Button(f, L["Next puzzle"], advance, { width = 144, height = 32, primary = true })
-	f.Next:SetPoint("TOPLEFT", f, "TOPLEFT", SIDE, -246)
+	f.Next:SetPoint("TOPLEFT", f, "TOPLEFT", SIDE, -201)
 	return f
 end
 
@@ -356,23 +401,7 @@ function Chess.Open()
 	if ns.Compat.InCombat() then return false end
 	if Chess.IsOpen() then return true end
 	if not frame then frame = build() end
-	if type(BrotherstarChessDB) ~= "table" then BrotherstarChessDB = {} end
-	state = BrotherstarChessDB
-	if type(state.solved) ~= "table" then state.solved = {} end
-	solved = 0
-	for id, done in pairs(state.solved) do
-		if done and byID[id] then solved = solved + 1 end
-	end
-	if type(state.missed) ~= "table" then state.missed = {} end
-	if type(state.skipped) ~= "table" then state.skipped = {} end
-	local saved = byID[state.index]
-	if type(state.rating) ~= "number" then
-		state.rating = state.ordered and saved and saved.difficulty or puzzles[1].difficulty
-	end
-	if not saved or (not state.ordered and state.ply ~= 2) then
-		state.index, state.ply, state.change = nextPuzzle(), 0, nil
-	end
-	state.ordered = true
+	loadProgress()
 	restore()
 	frame:Show()
 	return true

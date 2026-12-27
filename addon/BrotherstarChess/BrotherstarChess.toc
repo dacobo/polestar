@@ -5,6 +5,7 @@
 ## LoadOnDemand: 1
 ## Category: Polestar
 ## X-License: GPL-3.0-only
+## SavedVariables: BrotherstarChessAccount
 ## SavedVariablesPerCharacter: BrotherstarChessDB
 
 Puzzles.lua
